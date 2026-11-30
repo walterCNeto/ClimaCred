@@ -152,8 +152,7 @@ run_key = (cart_mode, _sig(up_cart), _sig(up_dpd), local.name if local else None
            cr_conf, cr_vol, cr_w0, cr_sec, cr_svol, cr_bands, cap_mdl, irb_floor, irb_scale, horizon, benefits)
 with st.sidebar:
     st.divider()
-    clicked = st.button("▶ Executar", type="primary", width="stretch", disabled=cart is None) \
-        or bool(st.session_state.get("run_main"))
+    clicked = st.button("▶ Executar", type="primary", width="stretch", disabled=cart is None)
     if cart is None:
         st.caption("Carregue uma carteira ou use a de exemplo para executar.")
     elif st.session_state.get("run_key") not in (None, run_key):
@@ -176,7 +175,7 @@ if cart is None or st.session_state.get("run_key") != run_key:
         "Aplica a variação de PD por setor do modelo **CLIMACRED** (cenários de curto prazo do NGFS) à carteira e mede o impacto "
         "em **perda esperada** e **capital econômico**.")
     if cart is not None and st.session_state.get("run_key") is not None:
-        st.info("As entradas ou os parâmetros mudaram desde a última execução. Clique em **▶ Executar** para atualizar os resultados.")
+        st.info("As entradas ou os parâmetros mudaram desde a última execução. Clique em **▶ Executar**, na barra lateral, para atualizar os resultados.")
 
     with st.container(border=True):
         st.markdown("**1. Carteira de crédito**")
@@ -203,8 +202,8 @@ if cart is None or st.session_state.get("run_key") != run_key:
     with st.container(border=True):
         st.markdown("**3. Parâmetros e execução**")
         st.write("Ajuste na barra lateral a forma de aplicar a ΔPD, a PD de referência e o ano de avaliação. O Patrimônio de "
-                 "Referência é opcional: informe-o para ver o impacto em % do capital. Depois, clique em Executar.")
-        st.button("▶ Executar", type="primary", key="run_main", disabled=cart is None)
+                 "Referência é opcional: informe-o para ver o impacto em % do capital. Depois, clique em **▶ Executar**, "
+                 "no fim da barra lateral.")
     st.stop()
 
 out = st.session_state["out"]
@@ -268,7 +267,7 @@ with c2:
     st.plotly_chart(fig, width="stretch")
 
 # ---------------- abas ----------------
-tabs = st.tabs(["Cenários", "CreditRisk+", "Setores", "Contratos", "Aditivo × Δz", "Base de entrada", "Tabela ΔPD", "Metodologia", "Relatório"])
+tabs = st.tabs(["Cenários", "CreditRisk+", "Setores", "Contratos", "Exportar base", "Aditivo × Δz", "Base de entrada", "Tabela ΔPD", "Metodologia", "Relatório"])
 fmt_cols = {"PD média": pc, "Impacto líquido % PR": pc, "EAD com ΔPD": pc}
 
 with tabs[0]:
@@ -365,23 +364,6 @@ with tabs[2]:
         st.pyplot(fig_dpd_heatmap(out, data, mono=False), width="stretch")
 
 with tabs[3]:
-    with st.container(border=True):
-        st.markdown("**Base com o choque aplicado (para o cálculo de capital)**")
-        st.caption("Todas as colunas da base de entrada, uma linha por contrato e cenário, com a PD original (pd_original) e a "
-                   "PD estressada (pd_stress), além dos insumos do choque (ΔPD, PD de referência e Δz). Contratos em estágio 3 "
-                   "ou sem série mantêm pd_stress = pd_original. O ano é o de avaliação escolhido na barra lateral.")
-        e1, e2, e3 = st.columns([3, 1.2, 1.6])
-        sc_opts = [r["sc"]["id"] for r in R]
-        sc_sel = e1.multiselect("Cenários", sc_opts, default=sc_opts,
-                                format_func=lambda i: next(f"{r['sc']['nome']} ({YEARS[r['yi']]})" for r in R if r["sc"]["id"] == i))
-        inc_base = e2.checkbox("Incluir a base sem choque", value=True)
-        fmt_br = e3.radio("Formato", ["Excel em português (; e vírgula)", "Padrão (, e ponto)"], index=0).startswith("Excel")
-        sb = shocked_base(out, sc_sel, inc_base)
-        st.download_button(f"⬇ Baixar base com choque (CSV, {len(sb):,} linhas)".replace(",", "."), to_csv_bytes(sb, fmt_br),
-                           file_name=f"climacred_base_choque_{'T' + str(int(out['params'].horizon)) + '_' if out['params'].mode == 'dz' else 'soma_'}"
-                                     f"{dt.date.today():%Y%m%d}.csv", mime="text/csv", width="stretch")
-        st.dataframe(sb.head(8).style.format({"pd_original": pc, "pd_stress": pc, "pd_ref": pc, "delta_pd_pp": f3, "delta_z": f3},
-                                             na_rep="–"), hide_index=True, width="stretch")
     st.subheader(f"Contratos mais afetados em {W['sc']['nome']}, {YEARS[W['yi']]}")
     top = W["per"].assign(total=W["per"].delta_pe + W["per"].delta_capital).nlargest(15, "total")
     top = top.assign(setor=top.setor.map(SECTOR_NAME))[["id_contrato", "cliente", "setor", "rating", "ead", "delta_pd_pp",
@@ -392,6 +374,71 @@ with tabs[3]:
     st.pyplot(fig_pd_rating(out, mono=False), width="stretch")
 
 with tabs[4]:
+    _p = out["params"]
+    st.subheader("Base com o choque aplicado")
+    st.write("Arquivo para a área que calcula o capital: a carteira de entrada completa, com a **PD original** e a **PD "
+             "estressada** de cada contrato em cada cenário. A área aplica os próprios parâmetros de capital sobre essas PDs.")
+    st.caption(f"Configuração desta execução: aplicação por {'Δz' if _p.mode == 'dz' else 'soma direta'}"
+               + (f", horizonte T = {_p.horizon:g}".replace(".", ",") if _p.mode == "dz" else "")
+               + f", benefícios {'considerados' if _p.benefits else 'desconsiderados'}, ano de avaliação "
+               + ("de maior impacto de cada cenário" if _p.year == "pico" else str(_p.year))
+               + ". Para mudar, ajuste a barra lateral e execute de novo.")
+
+    st.markdown("##### 1. Cenários")
+    _cols = st.columns(3)
+    sc_sel = []
+    for i_, r in enumerate(R):
+        cov = r["ev"]["cobertura"]
+        lab = f"{r['sc']['curto']} ({YEARS[r['yi']]})"
+        if _cols[i_ % 3].checkbox(lab, value=cov > 0, key=f"exp_{r['sc']['id']}",
+                                  help=f"{r['sc']['nome']}: {pc(cov)} da EAD com série neste cenário."):
+            sc_sel.append(r["sc"]["id"])
+    inc_base = st.checkbox("Incluir também a carteira sem choque (cenário BASE)", value=True,
+                           help="Permite calcular base e estresse a partir do mesmo arquivo.")
+
+    st.markdown("##### 2. Formato do arquivo")
+    fmt = st.radio("Formato", ["Para sistemas e Python: separador vírgula, decimal com ponto",
+                               "Para abrir no Excel em português: separador ponto e vírgula, decimal com vírgula"],
+                   index=0, label_visibility="collapsed")
+    fmt_br = fmt.startswith("Para abrir")
+
+    st.markdown("##### 3. Conferir e baixar")
+    if not sc_sel and not inc_base:
+        st.warning("Selecione ao menos um cenário ou a carteira sem choque.")
+    else:
+        sb = shocked_base(out, sc_sel, inc_base)
+        shocked = sb[sb.cenario_id != "BASE"]
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Linhas", f"{len(sb):,}".replace(",", "."))
+        k2.metric("Contratos", f"{sb['id_contrato'].nunique():,}".replace(",", "."))
+        k3.metric("Cenários", len(sc_sel) + (1 if inc_base else 0))
+        k4.metric("Linhas com choque", f"{int(shocked['choque_aplicado'].sum()):,}".replace(",", "."))
+        fname = (f"climacred_base_choque_{'dz_T' + str(int(_p.horizon)) if _p.mode == 'dz' else 'soma'}"
+                 f"_{dt.date.today():%Y%m%d}.csv")
+        st.download_button(f"⬇ Baixar {fname}", to_csv_bytes(sb, fmt_br), file_name=fname, mime="text/csv",
+                           type="primary", width="stretch")
+        with st.expander("Pré-visualizar (10 primeiras linhas com choque)"):
+            prev = (shocked[shocked.choque_aplicado] if len(shocked) else sb).head(10)
+            st.dataframe(prev[["id_contrato", "cenario", "ano", "setor_climacred", "estagio_usado", "delta_pd_pp", "delta_z",
+                               "pd_original", "pd_stress"]]
+                         .style.format({"pd_original": pc, "pd_stress": pc, "delta_pd_pp": f3, "delta_z": f3}, na_rep="–"),
+                         hide_index=True, width="stretch")
+    with st.expander("Dicionário das colunas acrescentadas"):
+        st.markdown(
+            "| Coluna | Conteúdo |\n|---|---|\n"
+            "| *colunas da base de entrada* | Mantidas sem alteração (id_contrato, cnae, pd_12m, lgd, ead, prazo_anos, provisao, estagio…) |\n"
+            "| cenario_id, cenario, ano | Cenário do NGFS e ano de avaliação; BASE é a carteira sem choque |\n"
+            "| setor_climacred | Setor do CLIMACRED atribuído ao contrato |\n"
+            "| estagio_usado | Estágio considerado (estágio 3 não recebe choque) |\n"
+            "| metodo, horizonte_T, beneficios | Configuração usada para gerar a PD estressada |\n"
+            "| pd_ref | PD de referência do Δz (baseline do CLIMACRED ou média da carteira) |\n"
+            "| delta_pd_pp | ΔPD do setor no cenário, em pontos percentuais |\n"
+            "| delta_z | Deslocamento aplicado na escala latente (vazio na soma direta) |\n"
+            "| choque_aplicado | Verdadeiro quando o contrato recebeu choque |\n"
+            "| **pd_original** | PD de 12 meses informada na base de entrada |\n"
+            "| **pd_stress** | PD estressada; igual a pd_original quando não há choque |")
+
+with tabs[5]:
     st.write("O CLIMACRED entrega a ΔPD da firma representativa do setor. A soma direta trata igual um rating A e um rating B; "
              "o Δz preserva a ordenação. As duas coincidem quando a PD do contrato é igual à PD de referência do setor.")
     a, d = ("other", "ev") if mode == "dz" else ("ev", "other")
@@ -404,7 +451,7 @@ with tabs[4]:
     st.dataframe(cmp.style.format({c: (pc if "%" in c else f3) for c in cmp.columns if c not in ("Cenário", "Ano")}),
                  hide_index=True, width="stretch")
 
-with tabs[5]:
+with tabs[6]:
     c = out["portfolio"]
     nm = c[c.sec.isna()]
     H = lambda n: 38 + 35 * n  # altura que mostra a tabela inteira, sem rolagem interna
@@ -470,7 +517,7 @@ with tabs[5]:
             "prazo_anos": st.column_config.NumberColumn("Prazo (anos)", format="%.1f"),
             "provisao": st.column_config.NumberColumn("Provisão (R$ mi)", format="%.3f")})
 
-with tabs[6]:
+with tabs[7]:
     a1, a2 = st.columns(2)
     sc_sel = a1.selectbox("Cenário", [s["id"] for s in scenarios], format_func=lambda i: next(s["nome"] for s in scenarios if s["id"] == i))
     pa_opts = sorted(dpd[dpd.cenario == sc_sel].pais.unique())
@@ -494,10 +541,10 @@ with tabs[6]:
                     "Formato longo alternativo:")
         st.code("cenario,pais,setor,ano,delta_pd_pp\nHWTP,Brasil,Agriculture,2030,1.536", language="text")
 
-with tabs[7]:
+with tabs[8]:
     st.markdown((DATA.parent / "docs" / "metodologia.md").read_text(encoding="utf-8"))
 
-with tabs[8]:
+with tabs[9]:
     md = report_text(out, cart_src, dpd_src)
     st.subheader("Artigo em PDF")
     st.caption("Relatório no formato de artigo: introdução, referencial teórico (Merton, Vasicek, CLIMACRED, cenários do NGFS), "

@@ -48,13 +48,13 @@ def _darrow(ax, x0, x1, y, c):
 
 
 def _renderer(fig):
-    """Renderizador Agg da figura, qualquer que seja o backend ativo (no Streamlit Cloud o canvas pode ser o
-    FigureCanvasBase, que não tem get_renderer)."""
-    if not hasattr(fig.canvas, "get_renderer"):
-        from matplotlib.backends.backend_agg import FigureCanvasAgg
-        FigureCanvasAgg(fig)
-    fig.canvas.draw()
-    return fig.canvas.get_renderer()
+    """Renderizador Agg para medir textos, independente do canvas da figura. No Streamlit Cloud a figura pode ficar com
+    um FigureCanvasBase, sem get_renderer, e criar um FigureCanvasAgg não o substitui; por isso o canvas Agg é usado
+    diretamente, em vez de fig.canvas."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    cv = fig.canvas if isinstance(fig.canvas, FigureCanvasAgg) else FigureCanvasAgg(fig)
+    cv.draw()
+    return cv.get_renderer()
 
 
 def _bbox(fig, t):
