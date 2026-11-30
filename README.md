@@ -2,7 +2,14 @@
 
 Teste de estresse climático para carteiras de crédito PJ usando a **ΔPD por setor do modelo CLIMACRED**, publicada nos cenários de curto prazo do NGFS (2025–2030). O app lê uma carteira, aplica a ΔPD de cada cenário ao contrato e gera o impacto em **perda esperada** e **capital econômico (ASRF)**, em R$ e em % do Patrimônio de Referência.
 
-> A ΔPD que acompanha o repositório (`data/dpd_ilustrativa.csv`) é **ilustrativa**: cinco valores vêm de fontes publicadas e os demais são premissas. Para resultados de uso real, carregue a série oficial do NGFS Scenario Explorer (IIASA).
+## Dados do NGFS (não versionados)
+
+A licença do NGFS restringe a redistribuição, então a série oficial fica fora do git:
+
+1. Baixe o pacote em https://data.ece.iiasa.ac.at/ngfs-phase-5-short-term/#/downloads (*Guest login*, arquivo no fim da página).
+2. Extraia `CLIMACRED_IIASA_<data>.xlsx` para `data/ngfs/`. O app carrega esse arquivo automaticamente.
+
+Sem o arquivo, o app usa `data/dpd_ilustrativa.csv` (demonstração: cinco valores publicados e premissas).
 
 ## Como rodar
 
@@ -26,7 +33,6 @@ climacred/report.py        tabelas, relatório em texto e exportação para Exce
 data/carteira_exemplo.csv  carteira fictícia (160 contratos)
 data/dpd_ilustrativa.csv   ΔPD ilustrativa, 5 cenários × 21 setores × 2025–2030
 docs/metodologia.md        metodologia e referências (exibida no app)
-docs/climacred_web.html    versão em página única (HTML) do mesmo cálculo
 tests/test_engine.py       testes do motor e dos leitores
 ```
 
@@ -37,22 +43,21 @@ tests/test_engine.py       testes do motor e dos leitores
 | coluna | descrição |
 |---|---|
 | id_contrato, cliente | identificação |
-| cnae | divisão CNAE 2.0 (2 dígitos), convertida para setor GEM-E3 |
-| setor_ngfs | opcional; código do app (`agri`, `power`…) ou nome GEM-E3 em inglês; prevalece sobre o CNAE |
+| cnae | CNAE 2.0, divisão (2 dígitos) ou classe (4+ dígitos), convertida para setor CLIMACRED |
+| setor_ngfs | opcional; nome exato do setor CLIMACRED (ex.: `Hydro electric`, `Wind`, `PV`, `Gas Fired`, `Biofuels`); prevalece sobre o CNAE |
 | pais, uf | país de risco; UF reservada para choque geográfico |
 | rating | opcional |
 | pd_12m, lgd | em decimal (0.012 = 1,2%) |
 | ead, provisao | R$ mi |
 | prazo_anos | prazo efetivo M |
 
-**ΔPD (CSV)** — formato largo exportado do NGFS Scenario Explorer (`Model, Scenario, Region, Variable, Unit, 2024…2030`; o setor é o último trecho de `Variable`, filtrado por "default") ou formato longo `cenario, pais, setor, ano, delta_pd_pp`.
+**Série do CLIMACRED** — xlsx do IIASA (variáveis `pd_adjustment|<setor>` e `baseline_pd|<setor>`), o mesmo conteúdo em CSV, ou formato longo `cenario, pais, setor, ano, delta_pd_pp`.
 
-Para obter a série: NGFS Scenario Explorer da IIASA → base *NGFS Phase 5 Short-Term* (entrada como convidado) → região *Brazil* → variáveis de probabilidade de default por setor → exportar CSV.
 
 ## Metodologia (resumo)
 
 - **Soma direta:** PD_s = PD + ΔPD.
-- **Deslocamento Δz:** Δz = Φ⁻¹(PD_ref + ΔPD) − Φ⁻¹(PD_ref); PD_s = Φ(Φ⁻¹(PD) + Δz). Preserva a ordenação de risco e coincide com a soma direta quando PD = PD_ref.
+- **Deslocamento Δz:** Δz = Φ⁻¹(PD_ref + ΔPD) − Φ⁻¹(PD_ref); PD_s = Φ(Φ⁻¹(PD) + Δz). Preserva a ordenação de risco e coincide com a soma direta quando PD = PD_ref. PD_ref padrão: `baseline_pd` do CLIMACRED.
 - **Perda esperada** = PD × LGD × EAD. **Capital** pela fórmula ASRF (CRE31, 99,9%, ajuste de prazo). Balanço estático.
 
 Detalhes, limites e referências em `docs/metodologia.md`.

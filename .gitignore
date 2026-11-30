@@ -7,3 +7,8 @@ venv/
 *.xlsx
 !data/*.xlsx
 .DS_Store
+
+# séries oficiais do NGFS/IIASA (licença restringe redistribuição)
+data/ngfs/
+data/ngfs_*.csv
+.pytest_tmp/
