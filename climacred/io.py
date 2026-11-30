@@ -35,7 +35,8 @@ def read_table(src) -> pd.DataFrame:
     raw, name = _read_bytes(src)
     if name.lower().endswith((".xlsx", ".xls")):
         x = pd.ExcelFile(io.BytesIO(raw))
-        df = pd.read_excel(x, "data" if "data" in x.sheet_names else x.sheet_names[0])
+        sheet = next((s for s in ("data", "carteira") if s in x.sheet_names), x.sheet_names[0])
+        df = pd.read_excel(x, sheet, dtype=str)  # texto preserva zeros à esquerda do CNAE
         df.columns = [str(c).strip().lower() for c in df.columns]
         return df
     text = raw.decode("utf-8-sig")
@@ -59,6 +60,8 @@ def load_portfolio(src=None) -> tuple[pd.DataFrame, list[int]]:
         df["id_contrato"] = [f"L{i + 2}" for i in range(len(df))]
     df["cnae"] = df.get("cnae", "").astype(str).str.replace(r"\.0$", "", regex=True).str.replace(r"\D", "", regex=True)
     df["cnae"] = df["cnae"].where(df["cnae"].str.len() != 1, df["cnae"].str.zfill(2))
+    # zero à esquerda perdido pelo Excel: classe de 4 dígitos lida com 3, subclasse de 7 lida com 6
+    df["cnae"] = df["cnae"].where(~df["cnae"].str.len().isin([3, 6]), df["cnae"].map(lambda v: v.zfill(len(v) + 1)))
     for col in ("pd_12m", "lgd", "ead", "prazo_anos", "provisao"):
         df[col] = _num(df[col].astype(str)) if col in df else np.nan
     df["prazo_anos"] = df["prazo_anos"].where(df["prazo_anos"] > 0, 2.5)

@@ -189,3 +189,19 @@ def test_shocked_base_export():
     assert (x.loc[x.estagio_usado == 3, "choque_aplicado"] == False).all()  # noqa: E712
     back = pd.read_csv(_io.BytesIO(to_csv_bytes(sb, br=True)), sep=";", decimal=",", encoding="utf-8-sig")
     assert len(back) == len(sb) and back["pd_stress"].sum() == pytest.approx(sb["pd_stress"].sum())
+
+
+def test_template_roundtrip_and_validation():
+    import io as _io
+    from climacred.template import template_xlsx, validate
+    from climacred.io import read_table
+    b = _io.BytesIO(template_xlsx(["Brasil"]))
+    b.name = "modelo.xlsx"
+    raw = read_table(b)
+    assert raw["cnae"].tolist()[0] == "0115"
+    assert validate(raw, ["Brasil"])[0][0] == "ok"
+    b.seek(0)
+    cart, bad = load_portfolio(b)
+    assert len(cart) == 4 and not bad
+    msgs = validate(pd.DataFrame({"cnae": ["0115"], "pd_12m": ["1.2"], "lgd": ["0.45"], "ead": ["10"]}), ["Brasil"])
+    assert any(lv == "erro" and "decimal" in m for lv, m in msgs)

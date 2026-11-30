@@ -21,6 +21,8 @@ from climacred.io import DATA, find_local_ngfs, load_dpd, load_portfolio
 from climacred.report import (MODEL_LABEL, cap_model, capital_compare, model_base, model_delta, worst_model)
 from climacred.report import f3, has_pr, impact, money, pc, report_text, scenario_table, sector_table, to_excel, worst
 from climacred.report import shocked_base, to_csv_bytes
+from climacred.template import LAYOUT, template_csv, template_xlsx, validate
+from climacred.io import read_table
 
 st.set_page_config(page_title="ClimaCred – estresse climático", layout="wide")
 RED, SLATE, GREY = "#e3120b", "#2e6f8e", "#8a979f"
@@ -40,6 +42,11 @@ def cached_dpd(raw: bytes | None, name: str) -> dict:
     return load_dpd(buf)
 
 
+@st.cache_data(show_spinner=False)
+def _tpl(countries: tuple = ()) -> bytes:
+    return template_xlsx(list(countries) or None)
+
+
 REF_LABEL = {"ngfs": "PD baseline do CLIMACRED (baseline_pd)",
              "ngfs+cart": "baseline_pd do CLIMACRED (média da carteira onde não há série)", "cart": "Média da carteira por setor (ponderada por EAD)",
              "fix": "Valor único informado"}
@@ -48,7 +55,10 @@ REF_LABEL = {"ngfs": "PD baseline do CLIMACRED (baseline_pd)",
 local = find_local_ngfs()
 with st.sidebar:
     st.header("Entradas")
-    up_cart = st.file_uploader("Carteira (CSV ou XLSX)", type=["csv", "txt", "xlsx"])
+    up_cart = st.file_uploader("Carteira (CSV ou XLSX)", type=["csv", "txt", "xlsx"],
+                               help="Use o modelo de layout: ele traz as colunas, o formato de cada uma e linhas de exemplo.")
+    st.download_button("⬇ Modelo de layout da carteira (Excel)", _tpl(), "modelo_carteira_climacred.xlsx",
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch", key="tpl_side")
     up_dpd = st.file_uploader("Série do CLIMACRED (xlsx do IIASA ou CSV)", type=["csv", "txt", "xlsx"])
     st.header("Parâmetros")
     mode = st.radio("Aplicação da ΔPD ao contrato", ["dz", "add"], format_func=lambda m: {
@@ -114,6 +124,7 @@ def _drop_example():
 
 
 cart_mode = "up" if up_cart is not None else st.session_state.get("cart_mode")
+val_msgs = []
 cart, bad = None, []
 if cart_mode:
     try:
@@ -134,12 +145,24 @@ except Exception as e:  # noqa: BLE001
 dpd, scenarios = data["dpd"], data["scenarios"]
 cart_src, dpd_src = (cart_mode or "none"), ("ill" if data["fonte"] == "ilustrativa" else "up")
 countries = sorted(dpd["pais"].unique())
+if cart_mode == "up":
+    try:
+        _b = io.BytesIO(up_cart.getvalue())
+        _b.name = up_cart.name
+        val_msgs = validate(read_table(_b), countries)
+    except Exception as e:  # noqa: BLE001
+        val_msgs = [("erro", f"Não foi possível conferir o layout: {e}")]
 bra = [s for s in scenarios if s["id"] in set(dpd.loc[dpd.pais == "Brasil", "cenario"])]
 with st.sidebar:
     fb = st.selectbox("País da série quando o contrato não tiver a sua", countries,
                       index=countries.index("Brasil") if "Brasil" in countries else 0)
     if bad:
         st.warning(f"{len(bad)} linhas ignoradas (ex.: {', '.join(map(str, bad[:5]))}).")
+    if val_msgs:
+        ne, na = sum(lv == "erro" for lv, _ in val_msgs), sum(lv == "aviso" for lv, _ in val_msgs)
+        with st.expander(f"Conferência do layout: {ne} erro(s), {na} aviso(s)", expanded=ne > 0):
+            for lv, msg in val_msgs:
+                (st.error if lv == "erro" else st.warning if lv == "aviso" else st.success)(msg)
     if ref == "ngfs" and data["base"].empty:
         st.info("A série carregada não traz baseline_pd; o Δz usa a média da carteira por setor.")
 
@@ -182,10 +205,25 @@ if cart is None or st.session_state.get("run_key") != run_key:
         if cart is None:
             st.write("Nenhuma carteira carregada. Envie um CSV ou XLSX na barra lateral ou use a carteira de exemplo.")
             st.button("Usar carteira de exemplo (fictícia)", on_click=_use_example)
+            st.markdown("**Vai subir a sua carteira?** Baixe o modelo, preencha a aba *carteira* e envie o arquivo na barra "
+                        "lateral. O modelo traz as colunas, o formato de cada uma, linhas de exemplo e as listas de setores "
+                        "e países aceitos.")
+            t1, t2, _ = st.columns([1.3, 1, 1.2])
+            t1.download_button("⬇ Modelo de layout (Excel)", _tpl(tuple(countries)), "modelo_carteira_climacred.xlsx",
+                               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch",
+                               type="primary", key="tpl_main")
+            t2.download_button("⬇ Modelo de layout (CSV)", template_csv(), "modelo_carteira_climacred.csv", "text/csv",
+                               width="stretch", key="tpl_csv")
+            with st.expander("Ver as colunas do layout"):
+                st.dataframe(pd.DataFrame(LAYOUT, columns=["Coluna", "Obrigatoriedade", "Tipo", "Formato e unidade",
+                                                           "Descrição", "Exemplo"]), hide_index=True, width="stretch")
+                st.caption("* Informe cnae ou setor_ngfs (ao menos um). PD e LGD em decimal; EAD e provisão em R$ milhões.")
         else:
             orig = up_cart.name if cart_mode == "up" else "carteira de exemplo, fictícia"
             n = f"{len(cart):,}".replace(",", ".")
             st.write(f"✓ {orig}: {n} contratos, EAD de {money(cart['ead'].sum())}.")
+            for lv, msg in val_msgs:
+                (st.error if lv == "erro" else st.warning if lv == "aviso" else st.success)(msg)
             if cart_mode == "ex":
                 st.button("Remover carteira de exemplo", on_click=_drop_example)
     with st.container(border=True):
@@ -494,9 +532,11 @@ with tabs[6]:
         "Tipo": st.column_config.TextColumn(width="small"),
         "Descrição": st.column_config.TextColumn(width="large"),
         "Exemplo": st.column_config.TextColumn(width="medium")})
-    modelo = ",".join(col for col, *_ in INPUT_LAYOUT) + "\n" + ",".join(ex for *_, ex in INPUT_LAYOUT) + "\n"
-    b1, b2, _ = st.columns([1, 1, 2])
-    b1.download_button("Baixar modelo em branco (CSV)", modelo.encode("utf-8"), "modelo_carteira.csv", "text/csv", width="stretch")
+    b0, b1, b2, _ = st.columns([1.2, 1, 1, 0.8])
+    b0.download_button("⬇ Modelo de layout (Excel)", _tpl(tuple(countries)), "modelo_carteira_climacred.xlsx",
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch", key="tpl_tab")
+    b1.download_button("⬇ Modelo de layout (CSV)", template_csv(), "modelo_carteira_climacred.csv", "text/csv",
+                       width="stretch", key="tpl_tab_csv")
     b2.download_button("Baixar carteira de exemplo (CSV)", (DATA / "carteira_exemplo.csv").read_bytes(),
                        "carteira_exemplo.csv", "text/csv", width="stretch")
 
