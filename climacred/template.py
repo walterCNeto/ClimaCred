@@ -1,4 +1,4 @@
-"""Modelo de layout da base de entrada (Excel e CSV) e validação da carteira enviada."""
+﻿"""Modelo de layout da base de entrada (Excel e CSV) e validação da carteira enviada."""
 from __future__ import annotations
 
 import io
@@ -184,7 +184,7 @@ def validate(raw: pd.DataFrame, countries: list[str] | None = None) -> list[tupl
     if n == 0:
         out.append(("erro", "A base não tem linhas."))
         return out
-    g = lambda c: raw[cols[c]] if c in cols else pd.Series([np.nan] * n)  # noqa: E731
+    g = lambda c: raw[cols[c]] if c in cols else pd.Series([np.nan] * n, dtype=object)  # noqa: E731
     if "pd_12m" in cols:
         pdv = _num(g("pd_12m"))
         k = int((pdv >= 1).sum())
