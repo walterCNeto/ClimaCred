@@ -267,6 +267,146 @@ REF_TXT = {"ngfs": "a PD baseline do próprio CLIMACRED (<i>baseline_pd</i>)",
 
 
 # ---------------- documento ----------------
+def _pc_table(rows, st, widths, header):
+    """Tabela de prós e contras: coluna de aspecto e duas colunas de texto."""
+    return _table(rows, header, widths, st, align_right_from=99)
+
+
+def _appendix_choices(A, st, out, p, R, data):
+    """Apêndices A (forma de aplicação da ΔPD) e B (horizonte T), com sensibilidade calculada sobre a própria carteira."""
+    from dataclasses import replace
+
+    from scipy.stats import norm
+
+    from .engine import run as _run
+    from .engine import stress_pd
+
+    pr = p.pr
+    W = max(R, key=lambda r: r["ev"]["dtot"])
+    per = W["per"]
+    k = per["delta_pd_pp"].abs().idxmax() if per["delta_pd_pp"].notna().any() else None
+    if k is not None:
+        x = per.loc[k]
+        ref0, d0, setor = float(x.pd_ref), float(x.delta_pd_pp), SECTOR_NAME.get(x.setor, str(x.setor))
+    else:
+        ref0, d0, setor = 0.41, 5.0, "ilustrativo"
+    yr = YEARS[W["yi"]]
+    ex_pds = [0.0005, 0.004, 0.012, 0.05, 0.13]
+
+    def _dzv(T):
+        a = lambda q: q if T <= 1 else 1 - (1 - q) ** (1 / T)
+        r = min(max(ref0, p.pd_floor), 0.9)
+        return float(norm.ppf(min(max(a(min(max(r + d0 / 100, 1e-6), 0.9999)), 1e-6), 0.9999)) - norm.ppf(a(r)))
+
+    # ---------------- Apêndice A ----------------
+    A(PageBreak())
+    A(Paragraph("Apêndice A – Forma de aplicação da ΔPD ao contrato", st["h1"]))
+    A(Paragraph(
+        "O CLIMACRED informa a ΔPD de uma firma representativa por setor e país, medida sobre a PD de referência (baseline_pd), da "
+        "ordem de 35% a 45%. A carteira tem PDs de doze meses, em geral muito menores. Há duas formas de transferir o choque. A soma "
+        "direta acrescenta a ΔPD, em pontos percentuais, à PD de cada contrato. O deslocamento da variável latente converte a ΔPD numa "
+        "distância ao limiar de default, Δz = Φ⁻¹(PD<sub>ref</sub> + ΔPD) − Φ⁻¹(PD<sub>ref</sub>), e aplica essa distância ao contrato, "
+        "PD<sub>s</sub> = Φ(Φ⁻¹(PD) + Δz). Na PD de referência os dois métodos coincidem, e fora dela divergem.", st["body0"]))
+    A(Paragraph(
+        f"A Tabela A.1 ilustra a divergência com o choque de maior magnitude da carteira no cenário {W['sc']['nome']} ({yr}), no "
+        f"setor {setor}, com PD de referência de {pc(ref0)} e ΔPD de {f3(d0)} p.p.", st["body"]))
+    z1 = _dzv(1)
+    rows = []
+    for q in ex_pds:
+        s_add = q + d0 / 100
+        s_dz = float(stress_pd([q], [d0], [ref0], "dz", p.pd_floor, 1.0)[0])
+        rows.append([pc(q), pc(s_add) if 0 <= s_add <= 1 else f"{pc(s_add)} (fora de [0, 1])",
+                     f3(s_add / q) if s_add > 0 else "–", pc(s_dz), f3(s_dz / q)])
+    A(KeepTogether([_caption(st, f"<b>Tabela A.1.</b> PD estressada por soma direta e por Δz (Δz = {f3(z1)}), para contratos "
+                                 f"de diferentes níveis de risco no setor {setor}."),
+                    _table(rows, ["PD base", "Soma direta", "Multiplicador", "Δz", "Multiplicador"],
+                           [2.4, 3.8, 2.4, 2.4, 2.4], st)]))
+    A(Paragraph(
+        "O deslocamento Δz decorre do modelo de limiar de Merton, base do próprio CLIMACRED e da fórmula ASRF. Ele mantém a PD estressada "
+        "entre 0 e 1 sem truncamento, preserva a ordenação de risco, produz efeito relativo maior para contratos longe do limiar e menor "
+        "para os próximos dele, e permite somar o choque climático ao choque macroeconômico do teste de estresse na mesma escala latente, "
+        "com resultado independente da ordem de aplicação.", st["body"]))
+    pros = [
+        ["Fundamento", "Nenhum modelo estrutural; acréscimo absoluto igual para todos", "Modelo de limiar de Merton, o mesmo do CLIMACRED e do ASRF"],
+        ["Domínio da PD", "Pode passar de 100% ou ficar negativa; exige piso e teto arbitrários", "Sempre entre 0 e 1, sem truncamento"],
+        ["Ordenação e discriminação", "Comprime a diferença entre ratings; um AA estressado pode superar um CCC sem choque",
+         "Preserva a ordenação; o multiplicador decresce com o risco"],
+        ["Fidelidade ao modelo", "Reproduz o choque apenas na PD de referência e o amplia muito nas PDs baixas",
+         "Reproduz o choque na PD de referência e o transfere pela mesma distância latente"],
+        ["Benefícios (ΔPD negativa)", "Leva PDs a valores negativos ou ao piso", "Reduz a PD de forma proporcional"],
+        ["Combinação com cenário macro", "Resultado depende da ordem dos choques", "Choques somam-se na escala latente"],
+        ["Simplicidade e comunicação", "Imediata de explicar e auditar", "Exige explicar a transformação Φ⁻¹ e a premissa de deslocamento comum"],
+        ["Dependência de premissas", "Nenhum parâmetro adicional", "Depende da PD de referência (baseline ou média da carteira) e de T"],
+        ["Conservadorismo", "Mais severa nos bons ratings; útil como limite superior", "Menos severa nos bons ratings; pode subestimar se a firma for igual à representativa"],
+    ]
+    A(KeepTogether([_caption(st, "<b>Tabela A.2.</b> Prós e contras das formas de aplicação da ΔPD."),
+                    _pc_table(pros, st, [3.4, 6.0, 6.0], ["Aspecto", "Soma direta", "Δz"])]))
+    A(Paragraph(
+        "A premissa assumida pelo Δz é que o choque climático desloca igualmente a distância ao default de todas as firmas do setor. "
+        "Ela é razoável para tomadores cuja atividade corresponde à da firma representativa e deve ser revista para empresas "
+        "diversificadas, com apenas parte da receita no setor afetado. Neste relatório, o Δz é o tratamento principal e a soma direta "
+        "é reportada como limite superior (Tabela B.3).", st["body"]))
+
+    # ---------------- Apêndice B ----------------
+    A(Spacer(1, 14))
+    A(Paragraph("Apêndice B – Horizonte da PD de referência (T)", st["h1"]))
+    A(Paragraph(
+        "A baseline_pd do CLIMACRED, da ordem de 35% a 45%, é implausível como PD de um ano para uma firma típica e se interpreta melhor "
+        "como PD acumulada num horizonte de vários anos, associado ao prazo da dívida no modelo estrutural. O arquivo do NGFS não "
+        "informa esse horizonte. Com T = 1, a PD de referência e o choque são tratados como se já estivessem na escala de doze meses. "
+        "Com T > 1, as duas PDs da firma representativa são antes convertidas para um ano por intensidade de default constante, "
+        "π<sub>T</sub>(p) = 1 − (1 − p)<super>1/T</super>, e o Δz é medido entre as PDs anualizadas.", st["body0"]))
+    rows = []
+    zs = {T: _dzv(T) for T in (1, 3, 5)}
+    for q in ex_pds:
+        rows.append([pc(q)] + [pc(float(stress_pd([q], [d0], [ref0], "dz", p.pd_floor, T)[0])) for T in (1, 3, 5)])
+    A(KeepTogether([_caption(st, f"<b>Tabela B.1.</b> PD estressada por Δz conforme o horizonte T, no setor {setor} "
+                                 f"(Δz = {f3(zs[1])} com T = 1, {f3(zs[3])} com T = 3 e {f3(zs[5])} com T = 5)."),
+                    _table(rows, ["PD base", "T = 1", "T = 3", "T = 5"], [3.2, 3.2, 3.2, 3.2], st)]))
+    A(Paragraph(
+        "A anualização comprime a escala, sobretudo perto de 100%, e o Δz diminui com T. O efeito é mais forte nos setores em que a PD do "
+        "cenário satura, como carvão e gás nos cenários de transição, em que o Δz sem ajuste chega a quatro desvios-padrão.", st["body"]))
+    prosT = [
+        ["Interpretação da baseline_pd", "Tratada como PD de um ano, o que é pouco plausível para valores de 35% a 45%",
+         "Tratada como PD acumulada em T anos, coerente com o modelo estrutural"],
+        ["Saturação perto de 100%", "Δz muito elevado nos setores com PD de cenário próxima de 100%", "Atenuada pela anualização"],
+        ["Parâmetros adicionais", "Nenhum", "T não é publicado e precisa de calibragem e documentação"],
+        ["Premissa adicional", "Nenhuma além do Δz", "Intensidade de default constante no horizonte"],
+        ["Conservadorismo", "Maior impacto; postura prudente na ausência de informação sobre T", "Menor impacto; pode subestimar se o horizonte efetivo for curto"],
+        ["Sensibilidade", "Resultado único", "Resultado sensível a T (Tabela B.3)"],
+    ]
+    A(KeepTogether([_caption(st, "<b>Tabela B.2.</b> Prós e contras da escolha do horizonte T."), _pc_table(prosT, st, [3.4, 6.0, 6.0], ["Aspecto", "T = 1", "T > 1 (por exemplo, T = 5)"])]))
+
+    variants = [("Soma direta", dict(mode="add")),
+                ("Δz, baseline, T = 1", dict(mode="dz", ref="ngfs", horizon=1.0)),
+                ("Δz, baseline, T = 3", dict(mode="dz", ref="ngfs", horizon=3.0)),
+                ("Δz, baseline, T = 5", dict(mode="dz", ref="ngfs", horizon=5.0)),
+                ("Δz, média da carteira, T = 1", dict(mode="dz", ref="cart", horizon=1.0))]
+    base_port = out["portfolio"]
+    res = {}
+    for lab, kw in variants:
+        try:
+            o2 = _run(base_port, data, replace(p, **kw))
+        except Exception:  # noqa: BLE001
+            o2 = None
+        res[lab] = {r["sc"]["id"]: r["ev"]["dtot"] for r in o2["results"]} if o2 else {}
+    ids = [r["sc"]["id"] for r in R]
+    if any(res.values()):
+        show = lambda v: "–" if v is None else (pc(v / pr) if has_pr(pr) else money(v))
+        rows = [[r["sc"]["nome"]] + [show(res[lab].get(r["sc"]["id"])) for lab, _ in variants] for r in R if r["sc"]["id"] in ids]
+        A(KeepTogether([_caption(st, "<b>Tabela B.3.</b> Impacto líquido ASRF (Δ PE + Δ K·EAD) por forma de aplicação e horizonte, "
+                                     + ("em % do Patrimônio de Referência" if has_pr(pr) else "em R$")
+                                     + ", no ano de maior impacto de cada variante."),
+                        _table(rows, ["Cenário", "Soma direta", "Δz, T = 1", "Δz, T = 3", "Δz, T = 5", "Δz, carteira"],
+                               [4.4, 2.2, 2.2, 2.2, 2.2, 2.2], st)]))
+    A(Paragraph(
+        "Na ausência de documentação sobre o horizonte do CLIMACRED, T = 1 é a escolha conservadora e não acrescenta parâmetros, "
+        "enquanto T > 1 é a leitura mais coerente com a natureza da baseline_pd. A recomendação é adotar uma delas como premissa "
+        "documentada e reportar a outra como sensibilidade, junto com a soma direta como limite superior, de modo que a faixa entre "
+        f"as variantes da Tabela B.3 seja lida como medida da incerteza de transferência. Neste relatório, adotou-se T = {f2(p.horizon)}.",
+        st["body"]))
+
+
 def build_article(out: dict, data: dict, cart_src: str, author: str = "", institution: str = "") -> bytes:
     _fonts()
     st = _styles()
@@ -695,10 +835,12 @@ def build_article(out: dict, data: dict, cart_src: str, author: str = "", instit
         A(Spacer(1, 6))
         A(Paragraph("Nota: os resultados deste relatório usam ΔPD ilustrativa e não devem ser utilizados para decisões.", st["note"]))
 
-    # ---------------- Apêndice A: memória de cálculo por cenário ----------------
+    _appendix_choices(A, st, out, p, R, data)
+
+    # ---------------- Apêndice C: memória de cálculo por cenário ----------------
     from scipy.stats import norm
     A(PageBreak())
-    A(Paragraph("Apêndice A – Memória de cálculo por cenário", st["h1"]))
+    A(Paragraph("Apêndice C – Memória de cálculo por cenário", st["h1"]))
     A(Paragraph(
         "Para cada cenário, esta memória mostra (i) a ΔPD do CLIMACRED usada nos principais setores da carteira no ano de avaliação, "
         "(ii) o cálculo completo para o contrato mais afetado, da ΔPD setorial ao capital, e (iii) a agregação na carteira, pelo ASRF "
@@ -771,10 +913,10 @@ def build_article(out: dict, data: dict, cart_src: str, author: str = "", instit
             A(KeepTogether([_fig_to_image(fig_capital(crp, r["sc"]["id"], f"{r['sc']['nome']} ({yr})", figsize=(7.4, 7.0)), 13.0),
                             _caption(st, f"<b>Figura A.{n_}.</b> CreditRisk+: PE, PI e CEA na base e em {r['sc']['nome']}.")]))
 
-    # ---------------- Apêndice B: memória do CreditRisk+ ----------------
+    # ---------------- Apêndice D: memória do CreditRisk+ ----------------
     if crp:
         A(PageBreak())
-        A(Paragraph("Apêndice B – Memória de cálculo do CreditRisk+", st["h1"]))
+        A(Paragraph("Apêndice D – Memória de cálculo do CreditRisk+", st["h1"]))
         n_tot = int(np.maximum(1, np.rint((c.lgd * c.ead) / crp["L0"])).sum())
         A(Paragraph(
             f"Etapa 1 – discretização. A unidade de perda é L<sub>0</sub> = max(LGD·EAD)/{cpar.bands_max} = {money(crp['L0'])}; cada "
