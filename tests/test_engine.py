@@ -168,3 +168,24 @@ def test_benefits_decomposition_and_toggle():
             assert da["ben"] <= 1e-9 and db["ben"] == pytest.approx(0, abs=1e-6)
             assert db["dtot"] == pytest.approx(da["acr"], rel=1e-6, abs=1e-6)
         assert (b["per"]["pd_estressada"] >= b["per"]["pd_base"] - 1e-12).all()
+
+
+def test_shocked_base_export():
+    import io as _io
+    from climacred.report import shocked_base, to_csv_bytes
+    cart, _ = load_portfolio()
+    out = run(cart, load_dpd(), Params(year=2030))
+    sb = shocked_base(out)
+    n, k = len(cart), len(out["results"])
+    assert len(sb) == n * (k + 1)
+    assert set(cart.columns) <= set(sb.columns) and {"pd_original", "pd_stress"} <= set(sb.columns)
+    base = sb[sb.cenario_id == "BASE"]
+    assert (base.pd_stress == base.pd_original).all()
+    r = out["results"][0]
+    x = sb[sb.cenario_id == r["sc"]["id"]].reset_index(drop=True)
+    ok = x.choque_aplicado.to_numpy(bool)
+    assert x.loc[ok, "pd_stress"].to_numpy() == pytest.approx(r["per"]["pd_estressada"].to_numpy()[ok])
+    assert (x.loc[~ok, "pd_stress"] == x.loc[~ok, "pd_original"]).all()
+    assert (x.loc[x.estagio_usado == 3, "choque_aplicado"] == False).all()  # noqa: E712
+    back = pd.read_csv(_io.BytesIO(to_csv_bytes(sb, br=True)), sep=";", decimal=",", encoding="utf-8-sig")
+    assert len(back) == len(sb) and back["pd_stress"].sum() == pytest.approx(sb["pd_stress"].sum())

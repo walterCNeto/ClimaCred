@@ -197,4 +197,4 @@ def run(portfolio: pd.DataFrame, data: dict, p: Params) -> dict:
                    "n_ben": int((t < 0).sum()), "ead_ben": float(per.loc[t < 0, "ead"].sum())})
         results.append({"sc": sc, "yi": yi, "ref_used": ref_used, "ref_mean": float(np.average(ref[:, yi], weights=ead)), "ev": rows[(p.mode, yi)], "other": rows[(other, yi)], "per": per})
     return {"params": p, "base": base, "portfolio": c, "results": results, "yearly": pd.DataFrame(yearly),
-            "skipped": skipped}
+            "skipped": skipped, "input": portfolio.reset_index(drop=True).copy()}

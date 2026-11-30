@@ -4,6 +4,7 @@ Execução local:  streamlit run app.py
 """
 from __future__ import annotations
 
+import datetime as dt
 import io
 
 import numpy as np
@@ -19,6 +20,7 @@ from climacred.engine import Params, run
 from climacred.io import DATA, find_local_ngfs, load_dpd, load_portfolio
 from climacred.report import (MODEL_LABEL, cap_model, capital_compare, model_base, model_delta, worst_model)
 from climacred.report import f3, has_pr, impact, money, pc, report_text, scenario_table, sector_table, to_excel, worst
+from climacred.report import shocked_base, to_csv_bytes
 
 st.set_page_config(page_title="ClimaCred – estresse climático", layout="wide")
 RED, SLATE, GREY = "#e3120b", "#2e6f8e", "#8a979f"
@@ -363,6 +365,23 @@ with tabs[2]:
         st.pyplot(fig_dpd_heatmap(out, data, mono=False), width="stretch")
 
 with tabs[3]:
+    with st.container(border=True):
+        st.markdown("**Base com o choque aplicado (para o cálculo de capital)**")
+        st.caption("Todas as colunas da base de entrada, uma linha por contrato e cenário, com a PD original (pd_original) e a "
+                   "PD estressada (pd_stress), além dos insumos do choque (ΔPD, PD de referência e Δz). Contratos em estágio 3 "
+                   "ou sem série mantêm pd_stress = pd_original. O ano é o de avaliação escolhido na barra lateral.")
+        e1, e2, e3 = st.columns([3, 1.2, 1.6])
+        sc_opts = [r["sc"]["id"] for r in R]
+        sc_sel = e1.multiselect("Cenários", sc_opts, default=sc_opts,
+                                format_func=lambda i: next(f"{r['sc']['nome']} ({YEARS[r['yi']]})" for r in R if r["sc"]["id"] == i))
+        inc_base = e2.checkbox("Incluir a base sem choque", value=True)
+        fmt_br = e3.radio("Formato", ["Excel em português (; e vírgula)", "Padrão (, e ponto)"], index=0).startswith("Excel")
+        sb = shocked_base(out, sc_sel, inc_base)
+        st.download_button(f"⬇ Baixar base com choque (CSV, {len(sb):,} linhas)".replace(",", "."), to_csv_bytes(sb, fmt_br),
+                           file_name=f"climacred_base_choque_{'T' + str(int(out['params'].horizon)) + '_' if out['params'].mode == 'dz' else 'soma_'}"
+                                     f"{dt.date.today():%Y%m%d}.csv", mime="text/csv", width="stretch")
+        st.dataframe(sb.head(8).style.format({"pd_original": pc, "pd_stress": pc, "pd_ref": pc, "delta_pd_pp": f3, "delta_z": f3},
+                                             na_rep="–"), hide_index=True, width="stretch")
     st.subheader(f"Contratos mais afetados em {W['sc']['nome']}, {YEARS[W['yi']]}")
     top = W["per"].assign(total=W["per"].delta_pe + W["per"].delta_capital).nlargest(15, "total")
     top = top.assign(setor=top.setor.map(SECTOR_NAME))[["id_contrato", "cliente", "setor", "rating", "ead", "delta_pd_pp",

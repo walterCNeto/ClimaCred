@@ -211,3 +211,56 @@ def to_excel(out: dict, dpd: pd.DataFrame, report_md: str) -> bytes:
             crp["base"]["fatores"].to_excel(xw, sheet_name="CRPlus_fatores_base", index=False)
         out["portfolio"].drop(columns=["capb", "peb"]).to_excel(xw, sheet_name="Carteira", index=False)
     return buf.getvalue()
+
+
+# ---------------------------------------------------------------- base de saída com o choque aplicado
+OUTPUT_COLS = ["cenario_id", "cenario", "ano", "setor_climacred", "estagio_usado", "metodo", "horizonte_T", "beneficios",
+               "pd_ref", "delta_pd_pp", "delta_z", "choque_aplicado", "pd_original", "pd_stress"]
+
+
+def shocked_base(out: dict, scen_ids: list | None = None, include_base: bool = True) -> pd.DataFrame:
+    """Base de contratos com o choque aplicado, em formato longo (uma linha por contrato e cenário).
+
+    Mantém todas as colunas da base de entrada e acrescenta a PD original (pd_12m informada), a PD estressada
+    (pd_stress) e os insumos do choque. Contratos sem choque (estágio 3 ou sem série para o país/setor) têm
+    pd_stress = pd_original. Com include_base, o cenário BASE repete a carteira sem choque."""
+    import numpy as np
+    from scipy.stats import norm
+
+    p, c = out["params"], out["portfolio"]
+    inp = out.get("input")
+    if inp is None:
+        inp = c.drop(columns=[k for k in ("sec", "default", "pdb", "m", "el_def", "k_def", "capb", "peb") if k in c])
+    inp = inp.reset_index(drop=True)
+    pd0 = pd.to_numeric(inp["pd_12m"], errors="coerce").to_numpy(float)
+    common = {"setor_climacred": c["sec"].map(lambda s: SECTOR_NAME.get(s, "") if isinstance(s, str) else "").to_numpy(),
+              "estagio_usado": c["estagio"].to_numpy(), "metodo": "Δz" if p.mode == "dz" else "soma direta",
+              "horizonte_T": float(p.horizon), "beneficios": "sim" if p.benefits else "não"}
+    frames = []
+    if include_base:
+        frames.append(inp.assign(cenario_id="BASE", cenario="Base (sem choque)", ano="", **common, pd_ref=np.nan,
+                                 delta_pd_pp=np.nan, delta_z=np.nan, choque_aplicado=False, pd_original=pd0, pd_stress=pd0))
+    for r in out["results"]:
+        sid = r["sc"]["id"]
+        if scen_ids is not None and sid not in scen_ids:
+            continue
+        per = r["per"].reset_index(drop=True)
+        d = per["delta_pd_pp"].to_numpy(float)
+        ok = ~np.isnan(d) & ~c["default"].to_numpy(bool)
+        pb, ps = per["pd_base"].to_numpy(float), per["pd_estressada"].to_numpy(float)
+        dz = norm.ppf(np.clip(ps, 1e-12, 1 - 1e-12)) - norm.ppf(np.clip(pb, 1e-12, 1 - 1e-12))
+        dz = np.where(ok, np.where(np.abs(dz) < 1e-10, 0.0, dz), np.nan)
+        frames.append(inp.assign(cenario_id=sid, cenario=r["sc"]["nome"], ano=str(YEARS[r["yi"]]), **common,
+                                 pd_ref=np.where(ok, per["pd_ref"].to_numpy(float), np.nan),
+                                 delta_pd_pp=np.where(ok, d, np.nan),
+                                 delta_z=dz if p.mode == "dz" else np.nan,
+                                 choque_aplicado=ok, pd_original=pd0, pd_stress=np.where(ok, ps, pd0)))
+    df = pd.concat(frames, ignore_index=True)
+    orig = [k for k in inp.columns if k not in OUTPUT_COLS]
+    return df[orig + OUTPUT_COLS]
+
+
+def to_csv_bytes(df: pd.DataFrame, br: bool = True) -> bytes:
+    """CSV em UTF-8 com BOM. br=True: separador ';' e vírgula decimal (Excel em português); br=False: ',' e ponto."""
+    return df.to_csv(index=False, sep=";" if br else ",", decimal="," if br else ".",
+                     float_format="%.10g").encode("utf-8-sig")
