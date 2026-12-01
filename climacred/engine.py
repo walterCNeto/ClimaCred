@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import norm
 
-from .config import ASRF_CONF, PD_CAP, PD_FLOOR, YEARS, cnae_to_sector, sector_id
+from .config import ASRF_CONF, PD_CAP, PD_FLOOR, YEARS, cnae_rule, cnae_to_sector, sector_id
 
 
 def asrf_k(pd_, lgd, m, floor: float = PD_FLOOR, scale: float = 1.0):
@@ -69,6 +69,7 @@ class Params:
     irb_scale: float = 1.0      # fator de escala sobre K (Basileia II previa 1,06)
     horizon: float = 1.0        # horizonte (anos) da baseline_pd/ΔPD do CLIMACRED; > 1 anualiza antes do Δz
     benefits: bool = True       # considerar benefícios (ΔPD negativa); False zera ΔPD < 0
+    cnae_map: dict | None = None  # de-para CNAE → setor do usuário (chaves: 2, 4, 5 ou 7 dígitos)
 
 
 def defaulted_mask(c: pd.DataFrame) -> np.ndarray:
@@ -94,7 +95,9 @@ def prepare_portfolio(df: pd.DataFrame, p: "Params | None" = None) -> pd.DataFra
     p = p or Params()
     c = df.copy()
     sec_override = c["setor_ngfs"].map(sector_id) if "setor_ngfs" in c else pd.Series(None, index=c.index)
-    c["sec"] = sec_override.where(sec_override.notna(), c["cnae"].map(cnae_to_sector))
+    rules = c["cnae"].map(lambda x: cnae_rule(x, p.cnae_map))
+    c["sec"] = sec_override.where(sec_override.notna(), rules.map(lambda r: r[0]))
+    c["regra_setor"] = np.where(sec_override.notna(), "setor_ngfs informado", rules.map(lambda r: r[1]))
     c["default"] = defaulted_mask(c)
     c["estagio"] = pd.to_numeric(c["estagio"], errors="coerce").fillna(1).astype(int) if "estagio" in c else 1
     c.loc[c["default"], "estagio"] = 3

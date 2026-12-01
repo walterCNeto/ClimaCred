@@ -64,14 +64,26 @@ CLASS_MAP = {  # prefixos de 4 dígitos
     "0723": "Non-ferrous metals", "0724": "Non-ferrous metals", "0725": "Non-ferrous metals", "0729": "Non-ferrous metals",
     "2441": "Non-ferrous metals", "2442": "Non-ferrous metals", "2443": "Non-ferrous metals", "2449": "Non-ferrous metals",
     "0600": "Crude Oil", "3520": "Gas", "2910": "Transport equipment (excluding EV)",
+    "0910": "Crude Oil",  # apoio à extração de petróleo e gás natural (divisão 09 seria minerais não metálicos)
+    "1910": "Coal",  # coquerias
+    "2451": "Ferrous metals", "2452": "Non-ferrous metals",  # fundição de ferro e aço / de não ferrosos
+    "2721": "Batteries", "2722": "Batteries",  # pilhas, baterias e acumuladores (exceto e para veículos)
+}
+# Subclasses (7 dígitos) com regra própria. A CNAE não identifica a fonte da geração elétrica (3511-5/01) nem
+# veículos elétricos, painéis solares ou equipamentos eólicos: para esses casos, informe setor_ngfs no contrato
+# ou carregue um de-para próprio.
+SUBCLASS_MAP: dict[str, str] = {
+    "0600002": "Crude Oil",  # extração de xisto
+    "0600003": "Crude Oil",  # extração de areias betuminosas
+    "3511501": "Power Supply",  # geração de energia elétrica, fonte não identificada pela CNAE
 }
 DIV_MAP = {}
 for divs, sec in [
     ((1, 3), "Agriculture"), ((2, 16), "Biomass Solid"), ((5,), "Coal"), ((6,), "Crude Oil"), ((7, 24), "Ferrous metals"),
-    ((8, 9, 23), "Non-metallic minerals"), (tuple(range(10, 16)) + (31, 32, 33), "Consumer Goods Industries"),
+    ((8, 9, 23), "Non-metallic minerals"), (tuple(range(10, 16)) + (31, 32), "Consumer Goods Industries"),
     ((17, 18), "Paper products, publishing"), ((19,), "Oil"), ((20,), "Chemical Products"),
     ((21,), "Basic pharmaceutical products"), ((22,), "Rubber and plastic products"), ((25,), "Fabricated Metal products"),
-    ((26,), "Computer, electronic and optical products"), ((27, 28), "Other Equipment Goods"),
+    ((26,), "Computer, electronic and optical products"), ((27, 28, 33), "Other Equipment Goods"),
     ((29, 30), "Transport equipment (excluding EV)"), ((35,), "Power Supply"), ((41, 42, 43), "Construction"),
     ((49,), "Land transport"), ((50,), "Water transport"), ((51,), "Air transport"), ((52,), "Warehousing"),
     ((72,), "R&D"), ((84, 85, 86, 87, 88), "Non Market Services"),
@@ -81,29 +93,52 @@ for divs, sec in [
 
 MAP_ROWS = [
     ("01, 03", "Agriculture"), ("02, 16", "Biomass Solid"), ("05", "Coal"), ("06", "Crude Oil"),
-    ("07, 24 (0721–0729 e 2441–2449: não ferrosos)", "Ferrous metals"), ("08, 09, 23", "Non-metallic minerals"),
-    ("10–15, 31–33", "Consumer Goods Industries"), ("17, 18", "Paper products, publishing"),
-    ("19 (1931–1932: biocombustíveis)", "Oil"), ("20", "Chemical Products"), ("21", "Basic pharmaceutical products"),
+    ("07, 24 (0721–0729, 2441–2449 e 2452: não ferrosos)", "Ferrous metals"),
+    ("08, 09, 23 (0910: apoio a petróleo e gás → Crude Oil)", "Non-metallic minerals"),
+    ("10–15, 31, 32", "Consumer Goods Industries"), ("17, 18", "Paper products, publishing"),
+    ("19 (1910: coque → Coal; 1931–1932: biocombustíveis)", "Oil"), ("20", "Chemical Products"), ("21", "Basic pharmaceutical products"),
     ("22", "Rubber and plastic products"), ("25", "Fabricated Metal products"),
-    ("26", "Computer, electronic and optical products"), ("27, 28", "Other Equipment Goods"),
+    ("26", "Computer, electronic and optical products"), ("27, 28, 33 (2722: baterias)", "Other Equipment Goods"),
     ("29, 30", "Transport equipment (excluding EV)"), ("35 (3520: gás)", "Power Supply"), ("41–43", "Construction"),
     ("49", "Land transport"), ("50", "Water transport"), ("51", "Air transport"), ("52", "Warehousing"), ("72", "R&D"),
     ("84–88", "Non Market Services"), ("36–39, 45–48, 53–71, 73–83, 90–99", "Market Services"),
 ]
 
 
-def cnae_to_sector(code) -> str | None:
+def cnae_digits(code) -> str:
+    """Só os dígitos do CNAE, com o zero à esquerda recomposto quando o Excel o apagou (3 → 4, 6 → 7 dígitos)."""
     s = re.sub(r"\D", "", str(code or ""))
-    if len(s) >= 4 and s[:4] in CLASS_MAP:
-        return CLASS_MAP[s[:4]]
+    if s.lower() == "nan":
+        return ""
+    if len(s) in (1, 3, 6):
+        s = s.zfill(len(s) + 1)
+    return s
+
+
+def cnae_rule(code, overrides: dict | None = None) -> tuple[str | None, str, str]:
+    """Setor CLIMACRED do CNAE e a regra usada: (setor, nível, chave). Precedência: de-para do usuário (do nível mais
+    detalhado ao mais agregado), subclasse, classe, divisão e, por fim, serviços de mercado para as divisões 36 a 99."""
+    s = cnae_digits(code)
     if len(s) < 2:
-        return None
+        return None, "sem CNAE", ""
+    if overrides:
+        for k in (s[:7], s[:5], s[:4], s[:2]):
+            if len(k) >= 2 and k in overrides and len(k) <= len(s):
+                return overrides[k], "de-para do usuário", k
+    if len(s) >= 7 and s[:7] in SUBCLASS_MAP:
+        return SUBCLASS_MAP[s[:7]], "subclasse", s[:7]
+    if len(s) >= 4 and s[:4] in CLASS_MAP:
+        return CLASS_MAP[s[:4]], "classe", s[:4]
     d = int(s[:2])
     if d in DIV_MAP:
-        return DIV_MAP[d]
+        return DIV_MAP[d], "divisão", s[:2]
     if d >= 36:
-        return "Market Services"
-    return None
+        return "Market Services", "padrão (serviços)", s[:2]
+    return None, "sem correspondência", s[:2]
+
+
+def cnae_to_sector(code, overrides: dict | None = None) -> str | None:
+    return cnae_rule(code, overrides)[0]
 
 
 # Códigos curtos da versão anterior do app (compatibilidade da coluna setor_ngfs)

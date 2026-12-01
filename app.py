@@ -23,6 +23,7 @@ from climacred.report import f3, has_pr, impact, money, pc, report_text, scenari
 from climacred.report import shocked_base, to_csv_bytes
 from climacred.template import LAYOUT, template_csv, template_xlsx, validate
 from climacred.io import read_table
+from climacred.cnae import build_depara, build_depara_classes, depara_template, load_classes, load_public, read_overrides, read_public_sheet
 
 st.set_page_config(page_title="ClimaCred – estresse climático", layout="wide")
 RED, SLATE, GREY = "#e3120b", "#2e6f8e", "#8a979f"
@@ -42,14 +43,39 @@ def cached_dpd(raw: bytes | None, name: str) -> dict:
     return load_dpd(buf)
 
 
+@st.cache_data(show_spinner=False, ttl=86400)
+def _cnae_public():
+    return load_public(allow_fetch=True)
+
+
 @st.cache_data(show_spinner=False)
-def _tpl(countries: tuple = ()) -> bytes:
-    return template_xlsx(list(countries) or None)
+def _cnae_classes():
+    return load_classes()
+
+
+@st.cache_data(show_spinner=False)
+def _cnae_sheet(raw: bytes):
+    return read_public_sheet(raw)
+
+
+def _tpl(countries: tuple = (), ov: tuple = ()) -> bytes:
+    return _tpl_cached(countries, ov, CLASSES is not None)
+
+
+@st.cache_data(show_spinner=False)
+def _tpl_cached(countries: tuple, ov: tuple, has_classes: bool) -> bytes:
+    dp = build_depara_classes(CLASSES, dict(ov) or None) if has_classes else None
+    return template_xlsx(list(countries) or None, dp)
 
 
 REF_LABEL = {"ngfs": "PD baseline do CLIMACRED (baseline_pd)",
              "ngfs+cart": "baseline_pd do CLIMACRED (média da carteira onde não há série)", "cart": "Média da carteira por setor (ponderada por EAD)",
              "fix": "Valor único informado"}
+
+CLASSES = _cnae_classes()
+CLS_SRC = "data/cnae20_classes_isic4.csv (IBGE, correspondência CNAE 2.0 x ISIC rev. 4)" if CLASSES is not None else ""
+PUBLIC, PUB_SRC = _cnae_public()
+CNAE_MAP: dict = {}
 
 # ---------------- barra lateral ----------------
 local = find_local_ngfs()
@@ -60,6 +86,13 @@ with st.sidebar:
     st.download_button("⬇ Modelo de layout da carteira (Excel)", _tpl(), "modelo_carteira_climacred.xlsx",
                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch", key="tpl_side")
     up_dpd = st.file_uploader("Série do CLIMACRED (xlsx do IIASA ou CSV)", type=["csv", "txt", "xlsx"])
+    with st.expander("De-para CNAE → setor (opcional)"):
+        up_map = st.file_uploader("De-para próprio (CSV ou XLSX: cnae, setor_ngfs)", type=["csv", "txt", "xlsx"],
+                                  help="Prevalece sobre o de-para padrão. Aceita subclasse (7 dígitos), classe (4 ou 5) ou "
+                                       "divisão (2). O modelo está na aba De-para CNAE.")
+        up_concla = st.file_uploader("Base pública da CNAE (planilha do IBGE)", type=["xlsx", "xls"],
+                                     help="Correspondência CNAE 2.0 x ISIC rev. 4 (classes) ou estrutura detalhada da CNAE "
+                                          "Subclasses. Só é preciso para substituir a base que acompanha o app.")
     st.header("Parâmetros")
     mode = st.radio("Aplicação da ΔPD ao contrato", ["dz", "add"], format_func=lambda m: {
         "dz": "Deslocamento Δz (preserva ordenação)", "add": "Soma direta em p.p. (como publicada)"}[m])
@@ -125,6 +158,20 @@ def _drop_example():
 
 cart_mode = "up" if up_cart is not None else st.session_state.get("cart_mode")
 val_msgs = []
+if up_concla is not None:
+    try:
+        _kind, _df = _cnae_sheet(up_concla.getvalue())
+        if _kind == "classes":
+            CLASSES, CLS_SRC = _df, f"planilha enviada ({up_concla.name}, correspondência CNAE 2.0 x ISIC rev. 4)"
+        else:
+            PUBLIC, PUB_SRC = _df, f"planilha enviada ({up_concla.name}, subclasses)"
+    except Exception as e:  # noqa: BLE001
+        st.sidebar.error(f"Não foi possível ler a planilha da CNAE: {e}")
+if up_map is not None:
+    try:
+        CNAE_MAP = read_overrides(up_map)
+    except Exception as e:  # noqa: BLE001
+        st.sidebar.error(f"Não foi possível ler o de-para: {e}")
 cart, bad = None, []
 if cart_mode:
     try:
@@ -149,7 +196,7 @@ if cart_mode == "up":
     try:
         _b = io.BytesIO(up_cart.getvalue())
         _b.name = up_cart.name
-        val_msgs = validate(read_table(_b), countries)
+        val_msgs = validate(read_table(_b), countries, CNAE_MAP or None, PUBLIC, CLASSES)
     except Exception as e:  # noqa: BLE001
         val_msgs = [("erro", f"Não foi possível conferir o layout: {e}")]
 bra = [s for s in scenarios if s["id"] in set(dpd.loc[dpd.pais == "Brasil", "cenario"])]
@@ -172,7 +219,8 @@ def _sig(f):
 
 
 run_key = (cart_mode, _sig(up_cart), _sig(up_dpd), local.name if local else None, mode, ref, round(ref_fix, 6), year, pr_in, fb,
-           cr_conf, cr_vol, cr_w0, cr_sec, cr_svol, cr_bands, cap_mdl, irb_floor, irb_scale, horizon, benefits)
+           cr_conf, cr_vol, cr_w0, cr_sec, cr_svol, cr_bands, cap_mdl, irb_floor, irb_scale, horizon, benefits,
+           tuple(sorted(CNAE_MAP.items())))
 with st.sidebar:
     st.divider()
     clicked = st.button("▶ Executar", type="primary", width="stretch", disabled=cart is None)
@@ -184,7 +232,8 @@ with st.sidebar:
 if clicked and cart is not None:
     with st.spinner("Calculando perdas e capital em todos os cenários…"):
         _o = run(cart, data, Params(mode=mode, year=year, ref=ref, ref_fix=ref_fix, pr=pr, fallback_country=fb,
-                                    pd_floor=irb_floor, irb_scale=irb_scale, horizon=horizon, benefits=benefits))
+                                    pd_floor=irb_floor, irb_scale=irb_scale, horizon=horizon, benefits=benefits,
+                                    cnae_map=CNAE_MAP or None))
         _o["crp"] = run_crplus(_o, CRParams(conf=cr_conf, vol_ratio=cr_vol, w0=cr_w0, sectors=cr_sec, stress_vol=cr_svol,
                                             bands_max=int(cr_bands)))
         _o["cap_model"] = cap_mdl
@@ -209,7 +258,7 @@ if cart is None or st.session_state.get("run_key") != run_key:
                         "lateral. O modelo traz as colunas, o formato de cada uma, linhas de exemplo e as listas de setores "
                         "e países aceitos.")
             t1, t2, _ = st.columns([1.3, 1, 1.2])
-            t1.download_button("⬇ Modelo de layout (Excel)", _tpl(tuple(countries)), "modelo_carteira_climacred.xlsx",
+            t1.download_button("⬇ Modelo de layout (Excel)", _tpl(tuple(countries), tuple(sorted(CNAE_MAP.items()))), "modelo_carteira_climacred.xlsx",
                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch",
                                type="primary", key="tpl_main")
             t2.download_button("⬇ Modelo de layout (CSV)", template_csv(), "modelo_carteira_climacred.csv", "text/csv",
@@ -305,7 +354,7 @@ with c2:
     st.plotly_chart(fig, width="stretch")
 
 # ---------------- abas ----------------
-tabs = st.tabs(["Cenários", "CreditRisk+", "Setores", "Contratos", "Exportar base", "Aditivo × Δz", "Base de entrada", "Tabela ΔPD", "Metodologia", "Relatório"])
+tabs = st.tabs(["Cenários", "CreditRisk+", "Setores", "Contratos", "Exportar base", "Aditivo × Δz", "Base de entrada", "De-para CNAE", "Tabela ΔPD", "Metodologia", "Relatório"])
 fmt_cols = {"PD média": pc, "Impacto líquido % PR": pc, "EAD com ΔPD": pc}
 
 with tabs[0]:
@@ -533,7 +582,7 @@ with tabs[6]:
         "Descrição": st.column_config.TextColumn(width="large"),
         "Exemplo": st.column_config.TextColumn(width="medium")})
     b0, b1, b2, _ = st.columns([1.2, 1, 1, 0.8])
-    b0.download_button("⬇ Modelo de layout (Excel)", _tpl(tuple(countries)), "modelo_carteira_climacred.xlsx",
+    b0.download_button("⬇ Modelo de layout (Excel)", _tpl(tuple(countries), tuple(sorted(CNAE_MAP.items()))), "modelo_carteira_climacred.xlsx",
                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch", key="tpl_tab")
     b1.download_button("⬇ Modelo de layout (CSV)", template_csv(), "modelo_carteira_climacred.csv", "text/csv",
                        width="stretch", key="tpl_tab_csv")
@@ -558,6 +607,76 @@ with tabs[6]:
             "provisao": st.column_config.NumberColumn("Provisão (R$ mi)", format="%.3f")})
 
 with tabs[7]:
+    st.subheader("De-para CNAE → setor CLIMACRED")
+    st.write("Cada contrato recebe o setor pela regra mais detalhada disponível: o setor informado em setor_ngfs, o de-para "
+             "próprio carregado na barra lateral, a subclasse, a classe e, por fim, a divisão da CNAE. Toda subclasse "
+             "(7 dígitos) segue a classe a que pertence. A tabela abaixo cobre as 672 classes da CNAE 2.0 com a "
+             "correspondência oficial do IBGE para a ISIC rev. 4, classificação sobre a qual os setores do GEM-E3/CLIMACRED "
+             "são definidos, e confere se o setor atribuído pela CNAE coincide com o setor pela ISIC.")
+    cpt = out["portfolio"]
+    if "regra_setor" in cpt:
+        cov = (cpt.assign(r=cpt.regra_setor).groupby("r").agg(contratos=("id_contrato", "size"), ead=("ead", "sum"))
+               .sort_values("ead", ascending=False))
+        cov["% da EAD"] = cov.ead / cov.ead.sum()
+        st.markdown("**Como a carteira foi classificada**")
+        st.dataframe(cov.rename_axis("Regra usada").reset_index()
+                     .style.format({"ead": money, "% da EAD": pc}), hide_index=True, width="stretch")
+        semsec = cpt[cpt.sec.isna()]
+        if len(semsec):
+            st.warning(f"{len(semsec)} contratos sem setor ({money(semsec.ead.sum())} de EAD) não recebem choque. Informe "
+                       "setor_ngfs ou inclua o CNAE no de-para próprio.")
+    if CNAE_MAP:
+        st.success(f"De-para próprio ativo: {len(CNAE_MAP)} códigos.")
+    st.markdown("**De-para por classe da CNAE 2.0, com conferência pela ISIC rev. 4**")
+    if CLASSES is None:
+        st.info("A base de classes não foi encontrada (data/cnae20_classes_isic4.csv). Envie a planilha do IBGE "
+                "\"Correspondência CNAE 2.0 x ISIC rev. 4\" na barra lateral. O de-para continua a funcionar por classe e divisão.")
+    else:
+        dp = build_depara_classes(CLASSES, CNAE_MAP or None)
+        st.caption(f"Origem: {CLS_SRC}.")
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Classes", len(dp))
+        m2.metric("Consistentes com a ISIC", int((dp.conferencia_isic == "consistente").sum()))
+        m3.metric("Divergências explicadas", int((dp.conferencia_isic == "divergência explicada").sum()))
+        m4.metric("A verificar", int((dp.conferencia_isic == "verificar").sum()))
+        f1, f2 = st.columns([3, 1.4])
+        q = f1.text_input("Buscar por código, descrição ou setor", placeholder="3511, energia, Coal…")
+        only = f2.checkbox("Só divergências com a ISIC", value=False)
+        view = dp[dp.conferencia_isic != "consistente"] if only else dp
+        if q:
+            qq = q.strip().lower()
+            dig = "".join(ch for ch in qq if ch.isdigit())
+            mask = (view.descricao.str.lower().str.contains(qq, regex=False)
+                    | view.setor_climacred.str.lower().str.contains(qq, regex=False)
+                    | view.setor_pt.str.lower().str.contains(qq, regex=False))
+            if dig:
+                mask |= view.classe.str.startswith(dig[:5])
+            view = view[mask]
+        st.dataframe(view[["classe_fmt", "descricao", "secao", "isic", "setor_climacred", "setor_pt", "regra",
+                           "setor_pela_isic", "conferencia_isic", "nota"]]
+                     .rename(columns={"classe_fmt": "Classe", "descricao": "Descrição (IBGE)", "secao": "Seção",
+                                      "isic": "ISIC rev. 4", "setor_climacred": "Setor CLIMACRED", "setor_pt": "Nome em português",
+                                      "regra": "Regra", "setor_pela_isic": "Setor pela ISIC",
+                                      "conferencia_isic": "Conferência", "nota": "Nota"}),
+                     hide_index=True, width="stretch", height=380)
+        d1, d2 = st.columns(2)
+        d1.download_button("⬇ De-para por classe com ISIC (CSV)", dp.to_csv(index=False).encode("utf-8-sig"),
+                           "depara_cnae_classes_isic.csv", "text/csv", width="stretch")
+        d2.download_button("⬇ Modelo de de-para próprio (CSV)", depara_template(), "modelo_depara_cnae.csv", "text/csv",
+                           width="stretch")
+    if PUBLIC is not None:
+        with st.expander(f"Subclasses da CNAE 2.3 ({PUB_SRC})"):
+            dps = build_depara(PUBLIC, CNAE_MAP or None)
+            st.dataframe(dps[["subclasse_fmt", "descricao", "setor_climacred", "regra"]]
+                         .rename(columns={"subclasse_fmt": "Subclasse", "descricao": "Descrição (IBGE)",
+                                          "setor_climacred": "Setor CLIMACRED", "regra": "Regra"}),
+                         hide_index=True, width="stretch", height=320)
+            st.download_button("⬇ De-para por subclasse (CSV)", dps.to_csv(index=False).encode("utf-8-sig"),
+                               "depara_cnae_subclasses.csv", "text/csv")
+    st.caption("A CNAE não identifica a fonte da geração elétrica (3511-5/01) nem veículos elétricos, painéis solares ou "
+               "equipamentos eólicos. Nesses casos, informe setor_ngfs no contrato ou use o de-para próprio.")
+
+with tabs[8]:
     a1, a2 = st.columns(2)
     sc_sel = a1.selectbox("Cenário", [s["id"] for s in scenarios], format_func=lambda i: next(s["nome"] for s in scenarios if s["id"] == i))
     pa_opts = sorted(dpd[dpd.cenario == sc_sel].pais.unique())
@@ -581,10 +700,10 @@ with tabs[7]:
                     "Formato longo alternativo:")
         st.code("cenario,pais,setor,ano,delta_pd_pp\nHWTP,Brasil,Agriculture,2030,1.536", language="text")
 
-with tabs[8]:
+with tabs[9]:
     st.markdown((DATA.parent / "docs" / "metodologia.md").read_text(encoding="utf-8"))
 
-with tabs[9]:
+with tabs[10]:
     md = report_text(out, cart_src, dpd_src)
     st.subheader("Artigo em PDF")
     st.caption("Relatório no formato de artigo: introdução, referencial teórico (Merton, Vasicek, CLIMACRED, cenários do NGFS), "

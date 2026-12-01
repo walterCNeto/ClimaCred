@@ -1,4 +1,4 @@
-﻿"""Modelo de layout da base de entrada (Excel e CSV) e validação da carteira enviada."""
+"""Modelo de layout da base de entrada (Excel e CSV) e validação da carteira enviada."""
 from __future__ import annotations
 
 import io
@@ -6,7 +6,7 @@ import io
 import numpy as np
 import pandas as pd
 
-from .config import CLASS_MAP, DIV_MAP, SECTORS, cnae_to_sector, sector_id
+from .config import CLASS_MAP, DIV_MAP, SECTORS, SUBCLASS_MAP, cnae_digits, cnae_to_sector, sector_id
 
 # coluna, obrigatoriedade, tipo, formato e unidade, descrição, exemplo
 LAYOUT = [
@@ -38,7 +38,7 @@ def template_csv() -> bytes:
     return pd.DataFrame(EXAMPLES, columns=COLS).to_csv(index=False).encode("utf-8-sig")
 
 
-def template_xlsx(countries: list[str] | None = None) -> bytes:
+def template_xlsx(countries: list[str] | None = None, depara: pd.DataFrame | None = None) -> bytes:
     """Planilha modelo: abas carteira (com exemplos), dicionario, setores_climacred, cnae_para_setor, paises e instrucoes."""
     from openpyxl import Workbook
     from openpyxl.comments import Comment
@@ -127,19 +127,40 @@ def template_xlsx(countries: list[str] | None = None) -> bytes:
     wsec.column_dimensions["A"].width, wsec.column_dimensions["B"].width = 40, 50
 
     wc = wb.create_sheet("cnae_para_setor")
-    for j, h in enumerate(["CNAE", "Nível", "Setor CLIMACRED", "Nome em português"], 1):
+    if depara is not None and len(depara) and "classe_fmt" in depara:
+        hdr = ["Classe CNAE 2.0", "Descrição (IBGE)", "Seção", "ISIC rev. 4", "Setor CLIMACRED", "Nome em português", "Regra",
+               "Conferência pela ISIC"]
+        rows = depara[["classe_fmt", "descricao", "secao", "isic", "setor_climacred", "setor_pt", "regra",
+                       "conferencia_isic"]].values.tolist()
+        note = ("De-para por classe da CNAE 2.0 (IBGE, correspondência CNAE 2.0 x ISIC rev. 4). Toda subclasse (7 dígitos) "
+                "segue a classe a que pertence (5 primeiros dígitos). CNAE sem correspondência não recebe choque, salvo se "
+                "setor_ngfs for informado.")
+        widths = (14, 70, 7, 22, 34, 40, 18, 22)
+    elif depara is not None and len(depara):
+        hdr = ["Subclasse", "Descrição (IBGE)", "Classe", "Divisão", "Seção", "Setor CLIMACRED", "Nome em português", "Regra"]
+        rows = depara[["subclasse_fmt", "descricao", "classe", "divisao", "secao", "setor_climacred", "setor_pt", "regra"]].values.tolist()
+        note = ("De-para completo da CNAE 2.3 Subclasses (base pública do IBGE). A coluna Regra indica o nível usado: subclasse, "
+                "classe, divisão ou padrão (serviços). CNAE sem correspondência não recebe choque, salvo se setor_ngfs for informado.")
+        widths = (12, 70, 9, 9, 7, 34, 40, 18)
+    else:
+        hdr = ["CNAE", "Nível", "Setor CLIMACRED", "Nome em português"]
+        rows = [(k, "subclasse (7 dígitos)", v, SECTORS.get(v, "")) for k, v in sorted(SUBCLASS_MAP.items())]
+        rows += [(k, "classe (4 dígitos)", v, SECTORS.get(v, "")) for k, v in sorted(CLASS_MAP.items())]
+        rows += [(f"{d:02d}", "divisão (2 dígitos)", v, SECTORS.get(v, "")) for d, v in sorted(DIV_MAP.items())]
+        rows += [("36 a 99 (demais)", "divisão (2 dígitos)", "Market Services", SECTORS["Market Services"])]
+        note = ("Precedência: subclasse, classe e divisão. CNAE sem correspondência não recebe choque, salvo se setor_ngfs "
+                "for informado. Carregue a base pública do IBGE no app para obter o de-para completo por subclasse.")
+        widths = (18, 22, 40, 50)
+    for j, h in enumerate(hdr, 1):
         x = wc.cell(1, j, h)
         x.font, x.fill = HB, OPT
-    rows = [(k, "classe (4 dígitos)", v) for k, v in sorted(CLASS_MAP.items())]
-    rows += [(f"{d:02d}", "divisão (2 dígitos)", v) for d, v in sorted(DIV_MAP.items())]
-    rows += [("36 a 99 (demais)", "divisão (2 dígitos)", "Market Services")]
-    for i, (a, b, c) in enumerate(rows, 2):
-        for j, v in enumerate((a, b, c, SECTORS.get(c, "")), 1):
+    for i, row in enumerate(rows, 2):
+        for j, v in enumerate(row, 1):
             wc.cell(i, j, v).font = NORM
-    wc.cell(len(rows) + 3, 1, "Classes de 4 dígitos têm precedência sobre a divisão. CNAE sem correspondência não recebe "
-                              "choque, salvo se setor_ngfs for informado.").font = NORM
-    for col, w in zip("ABCD", (18, 20, 40, 50)):
+    wc.cell(len(rows) + 3, 1, note).font = NORM
+    for col, w in zip("ABCDEFGH", widths):
         wc.column_dimensions[col].width = w
+    wc.freeze_panes = "A2"
 
     wp = wb.create_sheet("paises")
     x = wp.cell(1, 1, "pais (valor aceito)")
@@ -164,7 +185,8 @@ def _n(k: int, sing: str, plur: str) -> str:
     return f"{k} {sing if k == 1 else plur}"
 
 
-def validate(raw: pd.DataFrame, countries: list[str] | None = None) -> list[tuple[str, str]]:
+def validate(raw: pd.DataFrame, countries: list[str] | None = None, overrides: dict | None = None,
+             public: pd.DataFrame | None = None, classes: pd.DataFrame | None = None) -> list[tuple[str, str]]:
     """Confere a base enviada contra o layout. Devolve [(nível, mensagem)], nível em {'erro', 'aviso', 'ok'}."""
     out: list[tuple[str, str]] = []
     cols = {str(c).strip(): c for c in raw.columns}
@@ -220,7 +242,20 @@ def validate(raw: pd.DataFrame, countries: list[str] | None = None) -> list[tupl
     cn = g("cnae").fillna("").astype(str).str.replace(r"\.0$", "", regex=True).str.replace(r"\D", "", regex=True)
     cn = cn.where(cn.str.len() != 1, cn.str.zfill(2))
     cn = cn.where(~cn.str.len().isin([3, 6]), cn.map(lambda v: v.zfill(len(v) + 1)))
-    has_sec = sec_in.map(lambda s: sector_id(s) is not None) | cn.map(lambda c: cnae_to_sector(c) is not None)
+    has_sec = sec_in.map(lambda s: sector_id(s) is not None) | cn.map(lambda c: cnae_to_sector(c, overrides) is not None)
+    if classes is not None and len(classes):
+        k5, k4 = set(classes.classe), set(classes.classe.str[:4])
+        unk = sorted({c for c in cn if (len(c) >= 5 and c[:5] not in k5) or (len(c) == 4 and c not in k4)})
+        if unk:
+            out.append(("aviso", f"{_n(len(unk), 'código CNAE sem classe correspondente', 'códigos CNAE sem classe correspondente')} "
+                                 f"na CNAE 2.0 do IBGE (usa-se a divisão): {', '.join(unk[:6])}."))
+    if public is not None and len(public):
+        known = set(public.subclasse)
+        sub = cn[cn.str.len() >= 7].str[:7]
+        unk = sorted(set(sub) - known)
+        if unk:
+            out.append(("aviso", f"{_n(len(unk), 'subclasse CNAE inexistente', 'subclasses CNAE inexistentes')} na CNAE 2.3 do IBGE "
+                                 f"(usa-se a divisão): {', '.join(unk[:6])}."))
     k = int((~has_sec).sum())
     if k:
         ex = sorted({c for c in cn[~has_sec] if c})[:6]

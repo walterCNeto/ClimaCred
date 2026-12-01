@@ -205,3 +205,46 @@ def test_template_roundtrip_and_validation():
     assert len(cart) == 4 and not bad
     msgs = validate(pd.DataFrame({"cnae": ["0115"], "pd_12m": ["1.2"], "lgd": ["0.45"], "ead": ["10"]}), ["Brasil"])
     assert any(lv == "erro" and "decimal" in m for lv, m in msgs)
+
+
+def test_cnae_subclass_rules_public_base_and_overrides():
+    import io as _io
+    import json
+    from climacred.cnae import build_depara, parse_api, parse_concla_excel, read_overrides
+    from climacred.config import cnae_rule
+    assert cnae_rule("0910-6/00")[:2] == ("Crude Oil", "classe")
+    assert cnae_rule("3511501")[1] == "subclasse"
+    assert cnae_rule("111301")[0] == "Agriculture"          # zero à esquerda perdido
+    assert cnae_rule("6201-5/01")[1] == "padrão (serviços)"
+    ov = {"3511501": "Hydro electric", "4930": "Gas"}
+    assert cnae_rule("3511-5/01", ov) == ("Hydro electric", "de-para do usuário", "3511501")
+    assert cnae_rule("4930202", ov)[0] == "Gas"
+    pub = parse_api(json.dumps([{"id": "0111301", "descricao": "CULTIVO DE ARROZ"},
+                                {"id": "3511501", "descricao": "GERAÇÃO DE ENERGIA ELÉTRICA"}]))
+    dp = build_depara(pub, ov)
+    assert list(dp.setor_climacred) == ["Agriculture", "Hydro electric"] and list(dp.secao) == ["A", "D"]
+    x = pd.DataFrame([["A", None, None, None, None, "AGRICULTURA"], [None, "01", None, None, None, "AGRICULTURA..."],
+                      [None, None, None, "0111-3", "0111-3/01", "Cultivo de arroz"]])
+    buf = _io.BytesIO()
+    x.to_excel(buf, index=False, header=False)
+    assert parse_concla_excel(buf.getvalue()).subclasse.tolist() == ["0111301"]
+    f = _io.BytesIO("cnae;setor_ngfs\n3511-5/01;Wind\n99;Setor inexistente\n".encode())
+    f.name = "m.csv"
+    assert read_overrides(f) == {"3511501": "Wind"}
+    cart, _ = load_portfolio()
+    cart.loc[0, "cnae"] = "3511501"
+    out = run(cart, load_dpd(), Params(cnae_map={"3511501": "Wind"}))
+    c = out["portfolio"]
+    assert c.loc[0, "sec"] == "Wind" or c.loc[0, "regra_setor"] == "setor_ngfs informado"
+
+
+def test_classes_isic():
+    from climacred.cnae import load_classes, build_depara_classes
+    from climacred.config import cnae_to_sector
+    c = load_classes()
+    assert c is not None and len(c) == 672
+    dp = build_depara_classes(c)
+    assert (dp.setor_climacred != "").all()
+    assert (dp.conferencia_isic == "verificar").sum() == 0
+    assert cnae_to_sector("2721000") == "Batteries" and cnae_to_sector("2722801") == "Batteries"
+    assert cnae_to_sector("0500301") == "Coal" and cnae_to_sector("3511501") == "Power Supply"
