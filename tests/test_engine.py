@@ -248,3 +248,14 @@ def test_classes_isic():
     assert (dp.conferencia_isic == "verificar").sum() == 0
     assert cnae_to_sector("2721000") == "Batteries" and cnae_to_sector("2722801") == "Batteries"
     assert cnae_to_sector("0500301") == "Coal" and cnae_to_sector("3511501") == "Power Supply"
+
+
+def test_read_overrides_accepts_app_outputs():
+    import io as _io
+    from climacred.cnae import build_depara_classes, load_classes, read_overrides
+    from climacred.template import template_xlsx
+    dp = build_depara_classes(load_classes())
+    f = _io.BytesIO(dp.to_csv(index=False).encode("utf-8-sig")); f.name = "depara.csv"
+    assert len(read_overrides(f)) == 672
+    g = _io.BytesIO(template_xlsx(None, dp)); g.name = "modelo.xlsx"
+    assert len(read_overrides(g)) == 672

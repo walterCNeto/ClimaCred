@@ -87,7 +87,7 @@ with st.sidebar:
                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch", key="tpl_side")
     up_dpd = st.file_uploader("Série do CLIMACRED (xlsx do IIASA ou CSV)", type=["csv", "txt", "xlsx"])
     with st.expander("De-para CNAE → setor (opcional)"):
-        up_map = st.file_uploader("De-para próprio (CSV ou XLSX: cnae, setor_ngfs)", type=["csv", "txt", "xlsx"],
+        up_map = st.file_uploader("De-para próprio (CSV ou XLSX: cnae, setor_ngfs)", type=["csv", "txt", "xlsx", "xls"],
                                   help="Prevalece sobre o de-para padrão. Aceita subclasse (7 dígitos), classe (4 ou 5) ou "
                                        "divisão (2). O modelo está na aba De-para CNAE.")
         up_concla = st.file_uploader("Base pública da CNAE (planilha do IBGE)", type=["xlsx", "xls"],

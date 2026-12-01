@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import unicodedata
 import urllib.request
 from pathlib import Path
 
@@ -109,28 +110,68 @@ def load_public(allow_fetch: bool = True, save: bool = True) -> tuple[pd.DataFra
     return df, f"API do IBGE ({len(df)} subclasses)"
 
 
+def _norm_col(c) -> str:
+    c = unicodedata.normalize("NFKD", str(c)).encode("ascii", "ignore").decode().strip().lower()
+    return re.sub(r"[^a-z0-9]+", "_", c).strip("_")
+
+
+_CODE_COLS = ("cnae", "subclasse", "subclasse_fmt", "classe", "classe_fmt", "classe_cnae_2_0", "codigo", "cod_cnae",
+              "codigo_cnae", "cnae_subclasse", "cnae_classe", "divisao")
+_SEC_COLS = ("setor_ngfs", "setor_climacred", "setor", "sector", "setor_ngfs_climacred")
+
+
+def _pick(df: pd.DataFrame):
+    cols = {_norm_col(c): c for c in df.columns}
+    cc = next((cols[k] for k in _CODE_COLS if k in cols), None)
+    cs = next((cols[k] for k in _SEC_COLS if k in cols), None)
+    return cc, cs
+
+
+def _frames(raw: bytes, name: str):
+    if name.endswith((".xlsx", ".xls")):
+        x = pd.ExcelFile(io.BytesIO(raw))
+        for sh in x.sheet_names:
+            full = pd.read_excel(x, sh, header=None, dtype=str)
+            for h in range(min(12, len(full))):  # cabeçalho pode estar abaixo de linhas de nota
+                df = full.iloc[h + 1:].copy()
+                df.columns = full.iloc[h].tolist()
+                yield df
+    else:
+        txt = raw.decode("utf-8-sig", errors="replace")
+        first = txt.splitlines()[0] if txt.strip() else ""
+        sep = ";" if first.count(";") > first.count(",") else ","
+        yield pd.read_csv(io.StringIO(txt), sep=sep, dtype=str)
+
+
 def read_overrides(src) -> dict[str, str]:
-    """De-para do usuário: CSV ou XLSX com as colunas cnae (2, 4, 5 ou 7 dígitos, com ou sem pontuação) e setor_ngfs.
-    Linhas com setor não reconhecido são descartadas."""
+    """De-para do usuário: CSV ou planilha com uma coluna de código CNAE (cnae, subclasse ou classe; 2, 4, 5 ou 7
+    dígitos, com ou sem pontuação) e uma de setor (setor_ngfs ou setor_climacred). Aceita também o de-para baixado do
+    app e a aba cnae_para_setor do modelo. Linhas com setor não reconhecido são descartadas."""
     raw = src.getvalue() if hasattr(src, "getvalue") else Path(src).read_bytes()
     name = getattr(src, "name", str(src)).lower()
-    if name.endswith((".xlsx", ".xls")):
-        df = pd.read_excel(io.BytesIO(raw), dtype=str)
-    else:
-        txt = raw.decode("utf-8-sig")
-        sep = ";" if txt.splitlines()[0].count(";") > txt.splitlines()[0].count(",") else ","
-        df = pd.read_csv(io.StringIO(txt), sep=sep, dtype=str)
-    df.columns = [str(c).strip().lower() for c in df.columns]
-    col_c = next((c for c in ("cnae", "subclasse", "codigo") if c in df), None)
-    col_s = next((c for c in ("setor_ngfs", "setor_climacred", "setor") if c in df), None)
-    if col_c is None or col_s is None:
-        raise ValueError("O de-para precisa das colunas cnae e setor_ngfs.")
-    out = {}
-    for c, s in zip(df[col_c], df[col_s]):
-        k, v = cnae_digits(c), sector_id(s)
-        if k and v and len(k) in (2, 4, 5, 7):
-            out[k] = v
-    return out
+    best: dict[str, str] = {}
+    for df in _frames(raw, name):
+        cc, cs = _pick(df)
+        if cc is None or cs is None:
+            continue
+        out = {}
+        for c, s in zip(df[cc], df[cs]):
+            k, v = cnae_digits(c), sector_id(s)
+            if k and v and len(k) in (2, 4, 5, 7):
+                out[k] = v
+        if len(out) > len(best):  # na planilha com várias abas, fica a tabela mais completa
+            best = out
+    if best:
+        return best
+    try:
+        parse_isic_correspondence(raw)
+        raise ValueError("este arquivo é a base pública do IBGE (CNAE x ISIC), não um de-para. Envie-o no campo "
+                         "'Base pública da CNAE (planilha do IBGE)'.")
+    except ValueError as e:
+        if "base pública" in str(e):
+            raise
+    raise ValueError("o de-para precisa de uma coluna de código CNAE (cnae, subclasse ou classe) e de uma coluna de "
+                     "setor (setor_ngfs ou setor_climacred) com nomes de setor reconhecidos. Use o modelo da aba De-para CNAE.")
 
 
 def build_depara(public: pd.DataFrame, overrides: dict | None = None) -> pd.DataFrame:
