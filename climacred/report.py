@@ -72,7 +72,15 @@ def scenario_table(out: dict) -> pd.DataFrame:
                      "Benefício": e.get("ben", 0.0), "Impacto líquido": e["dtot"],
                      "Impacto líquido % PR": e["dtot"] / pr if has_pr(pr) else nan,
                      "EAD com ΔPD": e["cobertura"]})
-    return pd.DataFrame(rows)
+    df = pd.DataFrame(rows)
+    drop = []
+    if not has_asrf(out):
+        drop += ["Capital ASRF", "Δ capital", "Acréscimo", "Benefício", "Impacto líquido", "Impacto líquido % PR"]
+    elif not has_benefits(out):
+        drop += ["Acréscimo", "Benefício"]
+    if not has_pr(pr):
+        drop += ["Impacto líquido % PR"]
+    return df.drop(columns=[c for c in dict.fromkeys(drop) if c in df])
 
 
 def sector_table(out: dict) -> pd.DataFrame:
@@ -93,9 +101,34 @@ def worst(out: dict) -> dict:
 MODEL_LABEL = {"asrf": "ASRF (IRB)", "crp": "CreditRisk+"}
 
 
+def models(out: dict) -> tuple:
+    """Modelos de capital escolhidos na execução: ('asrf',), ('crp',) ou ('asrf', 'crp')."""
+    m = out.get("models")
+    if not m:
+        m = ("asrf", "crp") if out.get("crp") else ("asrf",)
+    return tuple(x for x in ("asrf", "crp") if x in m and (x != "crp" or out.get("crp")))
+
+
+def has_asrf(out: dict) -> bool:
+    return "asrf" in models(out)
+
+
+def has_crp(out: dict) -> bool:
+    return "crp" in models(out)
+
+
+def has_benefits(out: dict) -> bool:
+    """Há benefício (ΔPD negativa reduzindo perda) em algum cenário, pelos modelos escolhidos."""
+    if not getattr(out["params"], "benefits", True):
+        return False
+    return any(model_delta(out, r, m)["ben"] < -1e-9 for r in out["results"] for m in models(out))
+
+
 def cap_model(out: dict) -> str:
-    m = out.get("cap_model", "asrf")
-    return "crp" if m == "crp" and out.get("crp") else "asrf"
+    ms = models(out)
+    if len(ms) == 1:
+        return ms[0]
+    return "crp" if out.get("cap_model") == "crp" else "asrf"
 
 
 def model_delta(out: dict, r: dict, model: str | None = None) -> dict:
@@ -129,6 +162,7 @@ def capital_compare(out: dict) -> pd.DataFrame:
     """PE, perda inesperada e total pelos dois modelos, na base e em cada cenário (R$ mi)."""
     rows = []
     has_crp = bool(out.get("crp"))
+    ben = has_benefits(out)
     def row(nome, ano, a, c):  # noqa: E306
         d = {"Cenário": nome, "Ano": ano, "PE": a["pe"], "PI ASRF (K·EAD)": a["pi"], "CEA ASRF (PE + K·EAD)": a["tot"]}
         if has_crp:
@@ -140,9 +174,13 @@ def capital_compare(out: dict) -> pd.DataFrame:
         c = model_delta(out, r, "crp") if has_crp else None
         d = row(r["sc"]["nome"], str(YEARS[r["yi"]]), {"pe": r["ev"]["pe"], "pi": a["pi"], "tot": a["tot"]},
                 {"pi": c["pi"], "tot": c["tot"]} if has_crp else None)
-        d["Acréscimo ASRF"], d["Benefício ASRF"], d["Δ CEA ASRF"] = a["acr"], a["ben"], a["dtot"]
+        if ben:
+            d["Acréscimo ASRF"], d["Benefício ASRF"] = a["acr"], a["ben"]
+        d["Δ CEA ASRF"] = a["dtot"]
         if has_crp:
-            d["Acréscimo CreditRisk+"], d["Benefício CreditRisk+"], d["Δ CEA CreditRisk+"] = c["acr"], c["ben"], c["dtot"]
+            if ben:
+                d["Acréscimo CreditRisk+"], d["Benefício CreditRisk+"] = c["acr"], c["ben"]
+            d["Δ CEA CreditRisk+"] = c["dtot"]
         rows.append(d)
     return pd.DataFrame(rows)
 
@@ -173,18 +211,21 @@ def report_text(out: dict, cart_src: str, dpd_src: str) -> str:
         f"{best['sc']['nome']}, com {impact(model_delta(out, best)['dtot'], p.pr)}. Líquida das provisões constituídas, a perda "
         f"esperada incremental no pior cenário é de {money(w['ev']['exc'] - b['exc'])}.",
     ]
-    if out.get("crp"):
+    if len(models(out)) == 2:
         do = model_delta(out, w, other)
         par.append(f"Comparação de modelos. No mesmo cenário, pelo {MODEL_LABEL[other]} o aumento do capital total seria de "
                    f"{impact(do['dtot'], p.pr)} (perda inesperada +{money(do['dpi'])}). O ASRF mede o capital contrato a contrato "
                    "com correlação regulatória e ajuste de prazo; o CreditRisk+ mede a carteira inteira e capta concentração.")
+    if p.mode == "dz" and p.horizon > 1:
+        par.append(f"Horizonte. O Δz foi medido entre PDs anualizadas, com T = {f2(p.horizon)} anos para a baseline_pd do CLIMACRED.")
+    par.append("Benefícios. " + ("ΔPD negativas mantidas; o impacto é líquido de benefícios setoriais." if p.benefits else
+                                 "ΔPD negativas zeradas; o impacto corresponde apenas ao acréscimo."))
+    if out["base"].get("n_def"):
+        par.append(f"Estágio 3. {out['base']['n_def']} contratos ({money(out['base']['ead_def'])} de EAD) já inadimplidos, sem choque de PD.")
     par += [
-        f"Sensibilidade ao método de choque. Pela {'soma direta' if p.mode == 'dz' else 'via Δz'}, o impacto ASRF no pior cenário "
-        f"seria de {impact(w['other']['dtot'], p.pr)}, contra {impact(w['ev']['dtot'], p.pr)} no método escolhido.",
         f"Cobertura e limites. {'R$ ' + f3(nm) + ' mi de EAD sem setor mapeado ficaram sem choque. ' if nm > 0 else ''}"
         "Balanço estático, LGD constante, sem geografia intra-país e sem mitigadores (seguro rural, Proagro, garantias públicas); "
-        "o CLIMACRED não considera garantias governamentais nem programas de apoio. Na abordagem padronizada o RWA regulatório "
-        "não reage à PD; o efeito regulatório se dá pela perda esperada e pelas provisões.",
+        "o CLIMACRED não considera garantias governamentais nem programas de apoio.",
     ]
     tab = f"| Cenário | Ano | Δ PE | Δ PI ({lab}) | Δ total |\n|---|---|---:|---:|---:|\n" + "\n".join(
         f"| {r['sc']['nome']} | {YEARS[r['yi']]} | {money(model_delta(out, r)['dpe'])} | {money(model_delta(out, r)['dpi'])} | "
@@ -192,24 +233,43 @@ def report_text(out: dict, cart_src: str, dpd_src: str) -> str:
     return "# Relatório de impacto – estresse climático (NGFS curto prazo / CLIMACRED)\n\n" + "\n\n".join(par) + "\n\n" + tab + "\n"
 
 
+def contracts_table(out: dict) -> pd.DataFrame:
+    """Resultados por contrato com as colunas das escolhas da execução."""
+    df = pd.concat([r["per"] for r in out["results"]], ignore_index=True)
+    drop = []
+    if not has_asrf(out):
+        drop.append("delta_capital")
+    if not getattr(out["params"], "benefits", True) or not has_benefits(out):
+        drop.append("pd_acrescimo")
+    if out["params"].mode != "dz":
+        drop.append("pd_ref")
+    return df.drop(columns=[c for c in drop if c in df])
+
+
 def to_excel(out: dict, dpd: pd.DataFrame, report_md: str) -> bytes:
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as xw:
         pd.DataFrame({"Relatório": report_md.splitlines()}).to_excel(xw, sheet_name="Relatorio", index=False)
         scenario_table(out).to_excel(xw, sheet_name="Cenarios", index=False)
-        out["yearly"].to_excel(xw, sheet_name="Trajetoria", index=False)
+        y = out["yearly"]
+        y = y[y.modo == out["params"].mode].drop(columns=["modo"])
+        if not has_asrf(out):
+            y = y.drop(columns=[k for k in ("cap", "dcap", "dtot") if k in y])
+        y.to_excel(xw, sheet_name="Trajetoria", index=False)
         sector_table(out).to_excel(xw, sheet_name="Setores")
-        pd.concat([r["per"] for r in out["results"]]).to_excel(xw, sheet_name="Contratos", index=False)
+        contracts_table(out).to_excel(xw, sheet_name="Contratos", index=False)
         dpd.to_excel(xw, sheet_name="DeltaPD", index=False)
-        capital_compare(out).to_excel(xw, sheet_name="Capital_ASRF_x_CRplus", index=False)
-        if out.get("crp"):
+        if len(models(out)) == 2:
+            capital_compare(out).to_excel(xw, sheet_name="Capital_ASRF_x_CRplus", index=False)
+        if has_crp(out):
             crp = out["crp"]
             rows = [{"cenario": "Base", "pe": crp["base"]["pe"], "pi": crp["base"]["pi"], "cea": crp["base"]["cea"],
                      "quantil": crp["base"]["quantil"]}]
             rows += [{"cenario": k, "pe": v["pe"], "pi": v["pi"], "cea": v["cea"], "quantil": v["quantil"]} for k, v in crp["cen"].items()]
             pd.DataFrame(rows).to_excel(xw, sheet_name="CreditRiskPlus", index=False)
             crp["base"]["fatores"].to_excel(xw, sheet_name="CRPlus_fatores_base", index=False)
-        out["portfolio"].drop(columns=["capb", "peb"]).to_excel(xw, sheet_name="Carteira", index=False)
+        out["portfolio"].drop(columns=[k for k in ("capb", "peb", "k_def") if k in out["portfolio"]]
+                              if not has_asrf(out) else ["capb", "peb"]).to_excel(xw, sheet_name="Carteira", index=False)
     return buf.getvalue()
 
 

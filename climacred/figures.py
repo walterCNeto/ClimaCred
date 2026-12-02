@@ -245,6 +245,12 @@ def fig_dpd_heatmap(out: dict, data: dict, top: int = 15, mono: bool = True):
 _RATING_ORDER = ["AAA", "AA", "A", "BBB", "BB", "B", "CCC", "CC", "C", "D"]
 
 
+def _wavg(df, col):
+    """Média de col ponderada pela EAD em cada rating (sem groupby.apply, compatível com pandas 1.x a 3.x)."""
+    w = df["ead"] * df[col]
+    return w.groupby(df["rating"]).sum() / df["ead"].groupby(df["rating"]).sum()
+
+
 def fig_pd_rating(out: dict, mono: bool = True):
     """PD média ponderada por EAD em cada rating, na base e em cada cenário (escala logarítmica)."""
     import pandas as pd
@@ -254,13 +260,13 @@ def fig_pd_rating(out: dict, mono: bool = True):
     c = out["portfolio"]
     c = c[~c["default"]] if "default" in c else c
     order = [x for x in _RATING_ORDER if x in set(c["rating"])] + sorted(set(c["rating"]) - set(_RATING_ORDER))
-    base = c.groupby("rating").apply(lambda g: np.average(g.pdb, weights=g.ead), include_groups=False).reindex(order)
+    base = _wavg(c, "pdb").reindex(order)
     fig, ax = plt.subplots(figsize=(6.4, 3.1))
     ax.plot(range(len(order)), 100 * base.to_numpy(), color="black", lw=2.2, marker="o", ms=4, label="Base")
     for i, r in enumerate(R):
         p = r["per"]
         p = p[p.id_contrato.isin(c.id_contrato)]
-        s = p.groupby("rating").apply(lambda g: np.average(g.pd_estressada, weights=g.ead), include_groups=False).reindex(order)
+        s = _wavg(p, "pd_estressada").reindex(order)
         ax.plot(range(len(order)), 100 * s.to_numpy(), color="0.35" if mono else None, ls=styles[i % 5], marker=marks[i % 5],
                 ms=3.2, lw=1.0, label=f"{r['sc']['curto']} ({YEARS[r['yi']]})")
     ax.set_yscale("log")

@@ -259,3 +259,20 @@ def test_read_overrides_accepts_app_outputs():
     assert len(read_overrides(f)) == 672
     g = _io.BytesIO(template_xlsx(None, dp)); g.name = "modelo.xlsx"
     assert len(read_overrides(g)) == 672
+
+
+def test_outputs_follow_run_choices():
+    from climacred.creditrisk import CRParams, run_crplus
+    from climacred.report import contracts_table, report_text, scenario_table
+    cart, _ = load_portfolio()
+    o = run(cart, load_dpd(), Params(mode="add", benefits=False, peak_by="pe"))
+    o["crp"] = run_crplus(o, CRParams(bands_max=40))
+    o["models"], o["cap_model"] = ("crp",), "crp"
+    t = scenario_table(o)
+    assert not any("ASRF" in c or "capital" in c.lower() or "Benefício" in c for c in t.columns)
+    assert "delta_capital" not in contracts_table(o)
+    md = report_text(o, "ex", "ill")
+    assert "ASRF" not in md and "Δz" not in md
+    o2 = run(cart, load_dpd(), Params(mode="dz"))
+    o2["models"] = ("asrf",)
+    assert "CreditRisk" not in report_text(o2, "ex", "ill")

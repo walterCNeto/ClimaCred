@@ -18,7 +18,8 @@ from climacred.figures import fig_capital, fig_cdf_tail, fig_dpd_heatmap, fig_pd
 from climacred.config import ANCHORS, INPUT_LAYOUT, MAP_ROWS, SECTOR_NAME, YEARS
 from climacred.engine import Params, run
 from climacred.io import DATA, find_local_ngfs, load_dpd, load_portfolio
-from climacred.report import (MODEL_LABEL, cap_model, capital_compare, model_base, model_delta, worst_model)
+from climacred.report import (MODEL_LABEL, cap_model, capital_compare, contracts_table, has_asrf, has_benefits, has_crp,
+                              model_base, model_delta, models, worst_model)
 from climacred.report import f3, has_pr, impact, money, pc, report_text, scenario_table, sector_table, to_excel, worst
 from climacred.report import shocked_base, to_csv_bytes
 from climacred.template import LAYOUT, template_csv, template_xlsx, validate
@@ -120,28 +121,37 @@ with st.sidebar:
                             help="Só serve para expressar o impacto como % do capital. Informe o PR do banco ou o capital "
                                  "alocado à carteira. Em branco, os resultados saem só em R$.")
     pr = float(pr_in) if pr_in else float("nan")
-    cap_mdl = st.radio("Capital de referência (título e % do PR)", ["asrf", "crp"],
-                       format_func=lambda m: {"asrf": "ASRF – IRB (Basileia/BCB)", "crp": "CreditRisk+"}[m],
-                       help="Os dois capitais são sempre calculados; esta escolha define qual alimenta o título, os indicadores "
-                            "e o resumo do relatório.")
-    with st.expander("ASRF / IRB (calibragem)"):
-        irb_floor = st.number_input("Piso de PD (%)", 0.01, 1.0, 0.03, 0.01, format="%.2f",
-                                    help="Basileia II: 0,03%; Basileia III (revisão final): 0,05%.") / 100
-        irb_scale = st.number_input("Fator de escala sobre K", 1.00, 1.20, 1.00, 0.01, format="%.2f",
-                                    help="Basileia II previa 1,06 para o IRB; 1,00 mantém K sem escala.")
-    with st.expander("CreditRisk+ (calibragem)"):
-        cr_conf = st.selectbox("Nível de confiança", [0.99, 0.995, 0.999, 0.9995], index=2, format_func=lambda x: f"{100 * x:.2f}%".replace(".", ","))
-        cr_vol = st.slider("Volatilidade relativa da taxa de default (σ/μ)", 0.10, 3.00, 1.00, 0.05,
-                           help="Desvio-padrão da taxa de inadimplência de cada fator dividido pela média. Quanto maior, mais "
-                                "pesada a cauda e maior a perda inesperada.")
-        cr_w0 = st.slider("Peso idiossincrático (w₀)", 0.00, 1.00, 0.00, 0.05,
-                          help="Parcela do risco de cada contrato sem ligação com fator setorial (Poisson puro).")
-        cr_sec = st.radio("Fatores de risco", ["climacred", "single"], format_func=lambda x: {
-            "climacred": "Um fator por setor CLIMACRED", "single": "Fator sistêmico único"}[x])
-        cr_svol = st.number_input("Multiplicador de σ/μ no estresse", 0.5, 3.0, 1.0, 0.1,
-                                  help="1,0 mantém a mesma volatilidade relativa no estresse; acima de 1 assume cauda mais pesada.")
-        cr_bands = st.number_input("Bandas para a maior exposição", 20, 1000, 200, 20,
-                                   help="Define a unidade de perda L₀ = maior LGD×EAD ÷ nº de bandas. Mais bandas, mais precisão.")
+    irb_floor = st.number_input("Piso de PD (%)", 0.01, 1.0, 0.03, 0.01, format="%.2f",
+                                help="Menor PD aceita, na base e no estresse. Basileia II: 0,03%; Basileia III (revisão final): 0,05%.") / 100
+    cap_sel = st.radio("Modelo de capital", ["asrf", "crp", "ambos"],
+                       format_func=lambda m: {"asrf": "ASRF – IRB (Basileia/BCB)", "crp": "CreditRisk+",
+                                              "ambos": "Os dois (ASRF e CreditRisk+)"}[m],
+                       help="Só o que for escolhido é calculado e aparece nos resultados, no relatório e nas exportações.")
+    MODELS = ("asrf", "crp") if cap_sel == "ambos" else (cap_sel,)
+    cap_mdl = cap_sel
+    if cap_sel == "ambos":
+        cap_mdl = st.radio("Capital de referência (título e % do PR)", ["asrf", "crp"],
+                           format_func=lambda m: {"asrf": "ASRF – IRB", "crp": "CreditRisk+"}[m])
+    irb_scale = 1.0
+    if "asrf" in MODELS:
+        with st.expander("ASRF / IRB (calibragem)"):
+            irb_scale = st.number_input("Fator de escala sobre K", 1.00, 1.20, 1.00, 0.01, format="%.2f",
+                                        help="Basileia II previa 1,06 para o IRB; 1,00 mantém K sem escala.")
+    cr_conf, cr_vol, cr_w0, cr_sec, cr_svol, cr_bands = 0.999, 1.0, 0.0, "climacred", 1.0, 200
+    if "crp" in MODELS:
+        with st.expander("CreditRisk+ (calibragem)"):
+            cr_conf = st.selectbox("Nível de confiança", [0.99, 0.995, 0.999, 0.9995], index=2, format_func=lambda x: f"{100 * x:.2f}%".replace(".", ","))
+            cr_vol = st.slider("Volatilidade relativa da taxa de default (σ/μ)", 0.10, 3.00, 1.00, 0.05,
+                               help="Desvio-padrão da taxa de inadimplência de cada fator dividido pela média. Quanto maior, mais "
+                                    "pesada a cauda e maior a perda inesperada.")
+            cr_w0 = st.slider("Peso idiossincrático (w₀)", 0.00, 1.00, 0.00, 0.05,
+                              help="Parcela do risco de cada contrato sem ligação com fator setorial (Poisson puro).")
+            cr_sec = st.radio("Fatores de risco", ["climacred", "single"], format_func=lambda x: {
+                "climacred": "Um fator por setor CLIMACRED", "single": "Fator sistêmico único"}[x])
+            cr_svol = st.number_input("Multiplicador de σ/μ no estresse", 0.5, 3.0, 1.0, 0.1,
+                                      help="1,0 mantém a mesma volatilidade relativa no estresse; acima de 1 assume cauda mais pesada.")
+            cr_bands = st.number_input("Bandas para a maior exposição", 20, 1000, 200, 20,
+                                       help="Define a unidade de perda L₀ = maior LGD×EAD ÷ nº de bandas. Mais bandas, mais precisão.")
 
 # ---------------- carteira: upload ou exemplo sob demanda ----------------
 def _use_example():
@@ -219,7 +229,7 @@ def _sig(f):
 
 
 run_key = (cart_mode, _sig(up_cart), _sig(up_dpd), local.name if local else None, mode, ref, round(ref_fix, 6), year, pr_in, fb,
-           cr_conf, cr_vol, cr_w0, cr_sec, cr_svol, cr_bands, cap_mdl, irb_floor, irb_scale, horizon, benefits,
+           cr_conf, cr_vol, cr_w0, cr_sec, cr_svol, cr_bands, cap_mdl, MODELS, irb_floor, irb_scale, horizon, benefits,
            tuple(sorted(CNAE_MAP.items())))
 with st.sidebar:
     st.divider()
@@ -233,10 +243,11 @@ if clicked and cart is not None:
     with st.spinner("Calculando perdas e capital em todos os cenários…"):
         _o = run(cart, data, Params(mode=mode, year=year, ref=ref, ref_fix=ref_fix, pr=pr, fallback_country=fb,
                                     pd_floor=irb_floor, irb_scale=irb_scale, horizon=horizon, benefits=benefits,
-                                    cnae_map=CNAE_MAP or None))
-        _o["crp"] = run_crplus(_o, CRParams(conf=cr_conf, vol_ratio=cr_vol, w0=cr_w0, sectors=cr_sec, stress_vol=cr_svol,
-                                            bands_max=int(cr_bands)))
-        _o["cap_model"] = cap_mdl
+                                    cnae_map=CNAE_MAP or None, peak_by="total" if "asrf" in MODELS else "pe"))
+        if "crp" in MODELS:
+            _o["crp"] = run_crplus(_o, CRParams(conf=cr_conf, vol_ratio=cr_vol, w0=cr_w0, sectors=cr_sec, stress_vol=cr_svol,
+                                                bands_max=int(cr_bands)))
+        _o["models"], _o["cap_model"] = MODELS, cap_mdl
         st.session_state["out"] = _o
         st.session_state["run_key"] = run_key
         st.session_state.pop("artigo_pdf", None)
@@ -354,27 +365,32 @@ with c2:
     st.plotly_chart(fig, width="stretch")
 
 # ---------------- abas ----------------
-tabs = st.tabs(["Cenários", "CreditRisk+", "Setores", "Contratos", "Exportar base", "Aditivo × Δz", "Base de entrada", "De-para CNAE", "Tabela ΔPD", "Metodologia", "Relatório"])
+TAB_NAMES = ["Cenários"] + (["CreditRisk+"] if has_crp(out) else []) + ["Setores", "Contratos", "Exportar base",
+              "Base de entrada", "De-para CNAE", "Tabela ΔPD", "Metodologia", "Relatório"]
+_tabs = st.tabs(TAB_NAMES)
+T = dict(zip(TAB_NAMES, _tabs))
 fmt_cols = {"PD média": pc, "Impacto líquido % PR": pc, "EAD com ΔPD": pc}
+_aval = ("pico de cada cenário (maior " + ("soma de Δ PE e Δ capital ASRF" if has_asrf(out) else "Δ PE") + ")"
+         if year == "pico" else year)
 
-with tabs[0]:
-    st.subheader("Capital econômico: ASRF (IRB) × CreditRisk+")
-    cc = capital_compare(out)
-    st.dataframe(cc.style.format({c_: f3 for c_ in cc.columns if c_ not in ("Cenário", "Ano")}, na_rep="–"),
-                 hide_index=True, width="stretch")
-    st.caption("CEA = PE + PI. No ASRF, PI = K·EAD (fórmula IRB de Basileia, adotada pelo BCB na Resolução BCB nº 303/2023), "
-               "somado contrato a contrato; no CreditRisk+, PI = quantil − média da distribuição de perdas da carteira. "
-               f"O capital de referência ({MLAB}) é escolhido na barra lateral. Valores em R$ mi.")
-    st.subheader("Perdas e capital ASRF por cenário")
+with T["Cenários"]:
+    if len(models(out)) == 2:
+        st.subheader("Capital econômico: ASRF (IRB) × CreditRisk+")
+        cc = capital_compare(out)
+        st.dataframe(cc.style.format({c_: f3 for c_ in cc.columns if c_ not in ("Cenário", "Ano")}, na_rep="–"),
+                     hide_index=True, width="stretch")
+        st.caption("CEA = PE + PI. No ASRF, PI = K·EAD (fórmula IRB de Basileia, adotada pelo BCB na Resolução BCB nº 303/2023), "
+                   "somado contrato a contrato; no CreditRisk+, PI = quantil − média da distribuição de perdas da carteira. "
+                   f"O capital de referência ({MLAB}) é escolhido na barra lateral. Valores em R$ mi.")
+    st.subheader("Perdas e capital ASRF por cenário" if has_asrf(out) else "Perda esperada por cenário")
     t = scenario_table(out)
-    if not has_pr(pr):
-        t = t.drop(columns=["Impacto líquido % PR"])
     st.dataframe(t.style.format({c: fmt_cols.get(c, f3) for c in t.columns if c not in ("Cenário", "Ano")}, na_rep="–"),
                  hide_index=True, width="stretch")
-    st.caption(f"Ano de avaliação: {'pico de cada cenário (maior soma de Δ PE e Δ capital)' if year == 'pico' else year}. "
-               f"Aplicação: {'Δz' if mode == 'dz' else 'soma direta'}. Valores em R$ mi.")
+    st.caption(f"Ano de avaliação: {_aval}. Aplicação: {'Δz' if mode == 'dz' else 'soma direta'}. Valores em R$ mi."
+               + ("" if has_asrf(out) else " O capital pelo CreditRisk+ está na aba CreditRisk+."))
 
-with tabs[1]:
+if has_crp(out):
+  with T["CreditRisk+"]:
     crp = out["crp"]
     cb, cpar = crp["base"], crp["params"]
     st.subheader("Capital econômico pelo CreditRisk+: CEA = PE + PI")
@@ -388,8 +404,11 @@ with tabs[1]:
     rows = []
     for r in R:
         x = crp["cen"][r["sc"]["id"]]
+        _d = model_delta(out, r, "crp")
         rows.append({"Cenário": r["sc"]["nome"], "Ano": str(YEARS[r["yi"]]), "PE stress": x["pe"], "PI stress": x["pi"],
-                     "CEA stress": x["cea"], "Δ PE": x["pe"] - cb["pe"], "Δ PI": x["pi"] - cb["pi"], "Δ CEA": x["cea"] - cb["cea"],
+                     "CEA stress": x["cea"], "Δ PE": x["pe"] - cb["pe"], "Δ PI": x["pi"] - cb["pi"],
+                     **({"Acréscimo": _d["acr"], "Benefício": _d["ben"]} if has_benefits(out) else {}),
+                     "Δ CEA": x["cea"] - cb["cea"],
                      "Δ CEA % PR": (x["cea"] - cb["cea"]) / pr if has_pr(pr) else float("nan")})
     tcr = pd.DataFrame(rows)
     if not has_pr(pr):
@@ -432,41 +451,47 @@ with tabs[1]:
                                         "sigma": "σ", "alpha": "α = μ²/σ²", "beta": "β = σ²/μ", "pe": "PE (R$ mi)"})
                      .style.format(f3, subset=["μ (nº esperado de defaults)", "σ", "α = μ²/σ²", "β = σ²/μ", "PE (R$ mi)"]),
                      hide_index=True, width="stretch")
-    st.caption("O ASRF (aba Cenários) mede o capital contrato a contrato, supondo carteira infinitamente granular. O CreditRisk+ mede "
-               "a carteira inteira, captando concentração em nomes e setores; os dois são complementares.")
+    if has_asrf(out):
+        st.caption("O ASRF (aba Cenários) mede o capital contrato a contrato, supondo carteira infinitamente granular. O CreditRisk+ "
+                   "mede a carteira inteira, captando concentração em nomes e setores; os dois são complementares.")
 
-with tabs[2]:
+with T["Setores"]:
     s = sector_table(out)
     st.subheader(f"{s.index[0]} concentra a maior perda incremental")
     st.dataframe(s.style.format(f3).background_gradient(cmap="Reds", subset=[c for c in s.columns if c != "EAD"]),
                  width="stretch")
     st.caption("Perda esperada incremental por setor e cenário (R$ mi).")
-    g1, g2 = st.columns(2)
-    with g1:
-        st.markdown("**Impacto líquido (Δ PE + Δ K·EAD) por setor, R$ mi**")
-        st.pyplot(fig_sector_impact(out, mono=False), width="stretch")
-        st.caption("Valores negativos, em itálico, são benefícios.")
+    g1, g2 = st.columns(2) if has_asrf(out) else (None, st.container())
+    if has_asrf(out):
+        with g1:
+            st.markdown("**Impacto líquido (Δ PE + Δ K·EAD) por setor, R$ mi**")
+            st.pyplot(fig_sector_impact(out, mono=False), width="stretch")
+            if has_benefits(out):
+                st.caption("Valores negativos, em itálico, são benefícios.")
     with g2:
         st.markdown(f"**ΔPD do CLIMACRED (p.p.), {fb}, no ano de avaliação**")
         st.pyplot(fig_dpd_heatmap(out, data, mono=False), width="stretch")
 
-with tabs[3]:
+with T["Contratos"]:
     st.subheader(f"Contratos mais afetados em {W['sc']['nome']}, {YEARS[W['yi']]}")
-    top = W["per"].assign(total=W["per"].delta_pe + W["per"].delta_capital).nlargest(15, "total")
+    _cap = has_asrf(out)
+    top = W["per"].assign(total=W["per"].delta_pe + (W["per"].delta_capital if _cap else 0)).nlargest(15, "total")
     top = top.assign(setor=top.setor.map(SECTOR_NAME))[["id_contrato", "cliente", "setor", "rating", "ead", "delta_pd_pp",
-                                                        "pd_base", "pd_estressada", "delta_pe", "delta_capital"]]
+                                                        "pd_base", "pd_estressada", "delta_pe"] + (["delta_capital"] if _cap else [])]
     st.dataframe(top.style.format({"ead": f3, "delta_pd_pp": f3, "pd_base": pc, "pd_estressada": pc, "delta_pe": f3,
-                                   "delta_capital": f3}), hide_index=True, width="stretch")
+                                   "delta_capital": f3}, subset=[c_ for c_ in top.columns if c_ in
+                                   ("ead", "delta_pd_pp", "pd_base", "pd_estressada", "delta_pe", "delta_capital")]),
+                 hide_index=True, width="stretch")
     st.markdown("**PD média por rating, base × cenários (escala logarítmica)**")
     st.pyplot(fig_pd_rating(out, mono=False), width="stretch")
 
-with tabs[4]:
+with T["Exportar base"]:
     _p = out["params"]
     st.subheader("Base com o choque aplicado")
     st.write("Arquivo para a área que calcula o capital: a carteira de entrada completa, com a **PD original** e a **PD "
              "estressada** de cada contrato em cada cenário. A área aplica os próprios parâmetros de capital sobre essas PDs.")
     st.caption(f"Configuração desta execução: aplicação por {'Δz' if _p.mode == 'dz' else 'soma direta'}"
-               + (f", horizonte T = {_p.horizon:g}".replace(".", ",") if _p.mode == "dz" else "")
+               + (f", horizonte T = {_p.horizon:g}".replace(".", ",") if _p.mode == "dz" and _p.horizon > 1 else "")
                + f", benefícios {'considerados' if _p.benefits else 'desconsiderados'}, ano de avaliação "
                + ("de maior impacto de cada cenário" if _p.year == "pico" else str(_p.year))
                + ". Para mudar, ajuste a barra lateral e execute de novo.")
@@ -525,20 +550,7 @@ with tabs[4]:
             "| **pd_original** | PD de 12 meses informada na base de entrada |\n"
             "| **pd_stress** | PD estressada; igual a pd_original quando não há choque |")
 
-with tabs[5]:
-    st.write("O CLIMACRED entrega a ΔPD da firma representativa do setor. A soma direta trata igual um rating A e um rating B; "
-             "o Δz preserva a ordenação. As duas coincidem quando a PD do contrato é igual à PD de referência do setor.")
-    a, d = ("other", "ev") if mode == "dz" else ("ev", "other")
-    cmp = pd.DataFrame([{"Cenário": r["sc"]["nome"], "Ano": YEARS[r["yi"]], "Δ PE soma direta": r[a]["dpe"],
-                         "Δ PE via Δz": r[d]["dpe"], "Δ capital soma direta": r[a]["dcap"], "Δ capital via Δz": r[d]["dcap"],
-                         "Δ total soma direta": r[a]["dtot"], "Δ total via Δz": r[d]["dtot"],
-                         "Δ total soma direta % PR": r[a]["dtot"] / pr, "Δ total via Δz % PR": r[d]["dtot"] / pr} for r in R])
-    if not has_pr(pr):
-        cmp = cmp.drop(columns=["Δ total soma direta % PR", "Δ total via Δz % PR"])
-    st.dataframe(cmp.style.format({c: (pc if "%" in c else f3) for c in cmp.columns if c not in ("Cenário", "Ano")}),
-                 hide_index=True, width="stretch")
-
-with tabs[6]:
+with T["Base de entrada"]:
     c = out["portfolio"]
     nm = c[c.sec.isna()]
     H = lambda n: 38 + 35 * n  # altura que mostra a tabela inteira, sem rolagem interna
@@ -606,7 +618,7 @@ with tabs[6]:
             "prazo_anos": st.column_config.NumberColumn("Prazo (anos)", format="%.1f"),
             "provisao": st.column_config.NumberColumn("Provisão (R$ mi)", format="%.3f")})
 
-with tabs[7]:
+with T["De-para CNAE"]:
     st.subheader("De-para CNAE → setor CLIMACRED")
     st.write("Cada contrato recebe o setor pela regra mais detalhada disponível: o setor informado em setor_ngfs, o de-para "
              "próprio carregado na barra lateral, a subclasse, a classe e, por fim, a divisão da CNAE. Toda subclasse "
@@ -676,7 +688,7 @@ with tabs[7]:
     st.caption("A CNAE não identifica a fonte da geração elétrica (3511-5/01) nem veículos elétricos, painéis solares ou "
                "equipamentos eólicos. Nesses casos, informe setor_ngfs no contrato ou use o de-para próprio.")
 
-with tabs[8]:
+with T["Tabela ΔPD"]:
     a1, a2 = st.columns(2)
     sc_sel = a1.selectbox("Cenário", [s["id"] for s in scenarios], format_func=lambda i: next(s["nome"] for s in scenarios if s["id"] == i))
     pa_opts = sorted(dpd[dpd.cenario == sc_sel].pais.unique())
@@ -700,14 +712,17 @@ with tabs[8]:
                     "Formato longo alternativo:")
         st.code("cenario,pais,setor,ano,delta_pd_pp\nHWTP,Brasil,Agriculture,2030,1.536", language="text")
 
-with tabs[9]:
+with T["Metodologia"]:
     st.markdown((DATA.parent / "docs" / "metodologia.md").read_text(encoding="utf-8"))
 
-with tabs[10]:
+with T["Relatório"]:
     md = report_text(out, cart_src, dpd_src)
     st.subheader("Artigo em PDF")
-    st.caption("Relatório no formato de artigo: introdução, referencial teórico (Merton, Vasicek, CLIMACRED, cenários do NGFS), "
-               "metodologia, dados, resultados com tabelas e figuras, discussão para o ICAAP e referências bibliográficas.")
+    st.caption("Relatório no formato de artigo, restrito às escolhas desta execução: "
+               + ", ".join([" e ".join(MODEL_LABEL[m_] for m_ in models(out)),
+                            "Δz" + (f" com T = {horizon:g}".replace(".", ",") if mode == "dz" and horizon > 1 else "") if mode == "dz" else "soma direta",
+                            "benefícios " + ("considerados" if benefits else "desconsiderados"),
+                            "pico de cada cenário" if year == "pico" else f"ano {year}"]) + ".")
     k1, k2 = st.columns(2)
     autor = k1.text_input("Autor", "Walter C. Neto")
     inst = k2.text_input("Instituição (opcional)", "")
@@ -727,5 +742,5 @@ with tabs[10]:
     d1.download_button("Relatório (Markdown)", md.encode("utf-8"), "relatorio_climacred.md", "text/markdown")
     d2.download_button("Resultados completos (Excel)", to_excel(out, dpd, md), "resultados_climacred.xlsx",
                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    d3.download_button("Resultados por contrato (CSV)", pd.concat([r["per"] for r in R]).to_csv(index=False).encode("utf-8"),
+    d3.download_button("Resultados por contrato (CSV)", contracts_table(out).to_csv(index=False).encode("utf-8"),
                        "resultados_contratos.csv", "text/csv")

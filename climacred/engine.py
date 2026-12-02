@@ -69,7 +69,8 @@ class Params:
     irb_scale: float = 1.0      # fator de escala sobre K (Basileia II previa 1,06)
     horizon: float = 1.0        # horizonte (anos) da baseline_pd/ΔPD do CLIMACRED; > 1 anualiza antes do Δz
     benefits: bool = True       # considerar benefícios (ΔPD negativa); False zera ΔPD < 0
-    cnae_map: dict | None = None  # de-para CNAE → setor do usuário (chaves: 2, 4, 5 ou 7 dígitos)
+    cnae_map: dict | None = None
+    peak_by: str = "total"  # "total": maior Δ PE + Δ capital ASRF; "pe": maior Δ PE (quando o ASRF não foi escolhido)  # de-para CNAE → setor do usuário (chaves: 2, 4, 5 ou 7 dígitos)
 
 
 def defaulted_mask(c: pd.DataFrame) -> np.ndarray:
@@ -184,7 +185,7 @@ def run(portfolio: pd.DataFrame, data: dict, p: Params) -> dict:
                 rows[(mode, yi)] = r
                 yearly.append(r)
         cur = [rows[(p.mode, i)] for i in range(len(YEARS))]
-        yi = int(np.argmax([r["dtot"] for r in cur])) if p.year == "pico" else YEARS.index(int(p.year))
+        yi = int(np.argmax([r["dpe" if p.peak_by == "pe" else "dtot"] for r in cur])) if p.year == "pico" else YEARS.index(int(p.year))
         other = "add" if p.mode == "dz" else "dz"
         ps = stress_pd(pdb, D[:, yi], ref[:, yi], p.mode, p.pd_floor, p.horizon, p.benefits)
         ps_acr = stress_pd(pdb, D[:, yi], ref[:, yi], p.mode, p.pd_floor, p.horizon, False)
