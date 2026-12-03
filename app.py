@@ -104,11 +104,6 @@ with st.sidebar:
             ref_fix = st.number_input("PD de referência única (%)", 0.03, 50.0, 2.62, 0.01,
                                       help="PD sobre a qual a ΔPD do CLIMACRED é convertida em Δz, igual para todos os setores. "
                                            "Quanto menor, maior o choque.") / 100
-        if st.toggle("Ajustar o Δz ao horizonte de 12 meses", value=False,
-                     help="Converte a PD de referência e a PD de referência + ΔPD para 12 meses por intensidade de default "
-                          "constante, PD₁ = 1 − (1 − PD_T)^(1/T), antes de medir o Δz. Premissa: o horizonte T da baseline_pd "
-                          "do CLIMACRED, que deve ser documentado."):
-            horizon = st.number_input("Horizonte T da baseline_pd do CLIMACRED (anos)", 1.0, 30.0, 5.0, 0.5, format="%.1f")
     benefits = st.toggle("Considerar benefícios (ΔPD negativa)", value=True,
                          help="Alguns setores têm ΔPD negativa no cenário (por exemplo, renováveis e siderurgia no Highway to "
                               "Paris), o que reduz a PD e o capital. Desligado, essas ΔPD são zeradas e o cenário só pode "
@@ -328,7 +323,7 @@ if dpd_src == "ill":
 ru = {r["ref_used"] for r in R}
 st.caption(f"Série: {data['fonte']} · aplicação: {'Δz' if mode == 'dz' else 'soma direta'}"
            + (f" · referência do Δz: {', '.join(REF_LABEL[x] for x in ru)}" if mode == "dz" else "")
-           + (f" · Δz anualizado (T = {horizon:.1f} anos)".replace(".", ",") if mode == "dz" and horizon > 1 else "")
+
            + (f" · {B['n_def']} contratos em estágio 3 ({money(B['ead_def'])} de EAD) sem choque de PD" if B.get("n_def") else "")
            + (f" · cenários sem série para os países da carteira: {', '.join(s['id'] for s in out['skipped'])}" if out["skipped"] else ""))
 k = st.columns(6)
@@ -491,7 +486,7 @@ with T["Exportar base"]:
     st.write("Arquivo para a área que calcula o capital: a carteira de entrada completa, com a **PD original** e a **PD "
              "estressada** de cada contrato em cada cenário. A área aplica os próprios parâmetros de capital sobre essas PDs.")
     st.caption(f"Configuração desta execução: aplicação por {'Δz' if _p.mode == 'dz' else 'soma direta'}"
-               + (f", horizonte T = {_p.horizon:g}".replace(".", ",") if _p.mode == "dz" and _p.horizon > 1 else "")
+
                + f", benefícios {'considerados' if _p.benefits else 'desconsiderados'}, ano de avaliação "
                + ("de maior impacto de cada cenário" if _p.year == "pico" else str(_p.year))
                + ". Para mudar, ajuste a barra lateral e execute de novo.")
@@ -525,7 +520,7 @@ with T["Exportar base"]:
         k2.metric("Contratos", f"{sb['id_contrato'].nunique():,}".replace(",", "."))
         k3.metric("Cenários", len(sc_sel) + (1 if inc_base else 0))
         k4.metric("Linhas com choque", f"{int(shocked['choque_aplicado'].sum()):,}".replace(",", "."))
-        fname = (f"climacred_base_choque_{'dz_T' + str(int(_p.horizon)) if _p.mode == 'dz' else 'soma'}"
+        fname = (f"climacred_base_choque_{'dz' if _p.mode == 'dz' else 'soma'}"
                  f"_{dt.date.today():%Y%m%d}.csv")
         st.download_button(f"⬇ Baixar {fname}", to_csv_bytes(sb, fmt_br), file_name=fname, mime="text/csv",
                            type="primary", width="stretch")
@@ -542,7 +537,7 @@ with T["Exportar base"]:
             "| cenario_id, cenario, ano | Cenário do NGFS e ano de avaliação; BASE é a carteira sem choque |\n"
             "| setor_climacred | Setor do CLIMACRED atribuído ao contrato |\n"
             "| estagio_usado | Estágio considerado (estágio 3 não recebe choque) |\n"
-            "| metodo, horizonte_T, beneficios | Configuração usada para gerar a PD estressada |\n"
+            "| metodo, beneficios | Configuração usada para gerar a PD estressada |\n"
             "| pd_ref | PD de referência do Δz (baseline do CLIMACRED ou média da carteira) |\n"
             "| delta_pd_pp | ΔPD do setor no cenário, em pontos percentuais |\n"
             "| delta_z | Deslocamento aplicado na escala latente (vazio na soma direta) |\n"
@@ -720,7 +715,7 @@ with T["Relatório"]:
     st.subheader("Artigo em PDF")
     st.caption("Relatório no formato de artigo, restrito às escolhas desta execução: "
                + ", ".join([" e ".join(MODEL_LABEL[m_] for m_ in models(out)),
-                            "Δz" + (f" com T = {horizon:g}".replace(".", ",") if mode == "dz" and horizon > 1 else "") if mode == "dz" else "soma direta",
+                            "Δz" if mode == "dz" else "soma direta",
                             "benefícios " + ("considerados" if benefits else "desconsiderados"),
                             "pico de cada cenário" if year == "pico" else f"ano {year}"]) + ".")
     k1, k2 = st.columns(2)

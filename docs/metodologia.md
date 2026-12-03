@@ -6,7 +6,11 @@ Os cenários de curto prazo do NGFS (primeira safra, maio de 2025) combinam trê
 
 No arquivo do IIASA (`CLIMACRED_IIASA_2025_07_02.xlsx`, versão 1.1) as variáveis são `pd_adjustment|<setor>` (ΔPD, "abs. change in value with respect to BAU in percentage points") e `baseline_pd|<setor>` (PD baseline, "value/level in percentage points"), para 50 setores e 53 regiões. O Brasil (`Brazil - BRA`) tem série própria em quatro cenários: HWTP (Highway to Paris), SWUC (Sudden Wake-Up Call), DIRE (Diverging Realities) e DAPS_SAM (Disasters and Policy Stagnation com eventos na América do Sul). As demais versões do DAPS não trazem o Brasil.
 
-A PD baseline do CLIMACRED para o Brasil é a mesma em todos os setores e fica entre 35% e 45% ao longo de 2024–2030. Esse nível é muito superior a uma PD de 12 meses de carteira corporativa, o que indica uma escala própria do modelo estrutural; por isso a soma direta da ΔPD a PDs de 12 meses mistura escalas.
+### Horizonte e escala da PD do CLIMACRED
+
+**Horizonte: um ano.** Segundo a documentação técnica do NGFS (Short-Term Climate Scenarios, Technical Documentation), a ΔPD associada a um ano Y refere-se a um título de cupom zero emitido em 1º de janeiro de Y; na base pública os títulos têm prazo de um ano, com ano de avaliação entre 2025 e 2030 (CLIMAFIN). Como o CLIMACRED avalia o default no vencimento, a PD do modelo é de doze meses, o mesmo horizonte das PDs da carteira (T = 1). O ClimaCred não aplica ajuste de prazo.
+
+**Escala: PD implícita nos juros.** A `baseline_pd` é inferida da taxa de juros de mercado do país no GEM-E3, pela avaliação justa do título de cupom zero, B = (1 + r)^(−T), com taxa de recuperação fixada parametricamente (Anexo G: "a similar baseline pd is used in all sectors of a given country"). Para o Brasil ela fica entre 35% e 45% em 2024–2030, nível que incorpora a taxa de juros doméstica e não corresponde à frequência de inadimplência observada de uma firma típica. Os horizontes coincidem, mas as bases diferem; por isso a soma direta da ΔPD a PDs de carteira mistura escalas, e o deslocamento Δz é a forma padrão de aplicação.
 
 ### Aplicação ao contrato
 
@@ -24,11 +28,12 @@ PD de referência do Δz (premissa a escolher): (i) `baseline_pd` do CLIMACRED, 
 
 ### Limites
 
-A ΔPD ilustrativa usa cinco âncoras publicadas e premissas para os demais setores: substitua pela série do IIASA antes de qualquer uso. LGD constante; sem geografia intra-país; sem mitigadores como Proagro e seguro rural; horizonte da PD do CLIMACRED a confirmar na documentação técnica. Na abordagem padronizada o RWA regulatório não reage à PD; o capital ASRF é tratado como capital econômico.
+A ΔPD ilustrativa usa cinco âncoras publicadas e premissas para os demais setores: substitua pela série do IIASA antes de qualquer uso. LGD constante; sem geografia intra-país; sem mitigadores como Proagro e seguro rural. Na abordagem padronizada o RWA regulatório não reage à PD; o capital ASRF é tratado como capital econômico.
 
 ### Referências
 
-- NGFS (2025). *NGFS Short-Term Scenarios for central banks and supervisors* e documentação técnica. Dados: Battiston et al. (2025), NGFS Phase 5 Short Term Scenarios, Zenodo 10.5281/zenodo.15790097.
+- NGFS (2025). *NGFS Short-Term Scenarios for central banks and supervisors* e *Short-Term Climate Scenarios – Technical Documentation*, v1.0 (seção CLIMACRED e Anexo G).
+- CLIMAFIN. *Climate financial risk data* (prazo de um ano dos títulos na base pública). Dados: Battiston et al. (2025), NGFS Phase 5 Short Term Scenarios, Zenodo 10.5281/zenodo.15790097.
 - Mandel, A., Battiston, S., Monasterolo, I. (2025). Mapping global financial risks under climate change. *Nature Climate Change*, 15, 329–334.
 - Battiston, S., Mandel, A., Monasterolo, I., Roncoroni, A. (2023). Climate credit risk and corporate valuation. CEPR DP20239.
 - Barón, A., Dassatti, C., Lavagna, G., Montañez-Enríquez, R. (2026). Assessing climate risks in Uruguay’s banks using NGFS short-term scenarios. *Latin American Journal of Central Banking*, 7, 100198.

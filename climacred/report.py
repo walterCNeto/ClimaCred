@@ -216,8 +216,8 @@ def report_text(out: dict, cart_src: str, dpd_src: str) -> str:
         par.append(f"Comparação de modelos. No mesmo cenário, pelo {MODEL_LABEL[other]} o aumento do capital total seria de "
                    f"{impact(do['dtot'], p.pr)} (perda inesperada +{money(do['dpi'])}). O ASRF mede o capital contrato a contrato "
                    "com correlação regulatória e ajuste de prazo; o CreditRisk+ mede a carteira inteira e capta concentração.")
-    if p.mode == "dz" and p.horizon > 1:
-        par.append(f"Horizonte. O Δz foi medido entre PDs anualizadas, com T = {f2(p.horizon)} anos para a baseline_pd do CLIMACRED.")
+    par.append("Horizonte. A PD do CLIMACRED é de um ano (título de cupom zero com prazo de um ano emitido em 1º de janeiro de "
+               "cada ano), o mesmo horizonte das PDs de doze meses da carteira.")
     par.append("Benefícios. " + ("ΔPD negativas mantidas; o impacto é líquido de benefícios setoriais." if p.benefits else
                                  "ΔPD negativas zeradas; o impacto corresponde apenas ao acréscimo."))
     if out["base"].get("n_def"):
@@ -274,7 +274,7 @@ def to_excel(out: dict, dpd: pd.DataFrame, report_md: str) -> bytes:
 
 
 # ---------------------------------------------------------------- base de saída com o choque aplicado
-OUTPUT_COLS = ["cenario_id", "cenario", "ano", "setor_climacred", "estagio_usado", "metodo", "horizonte_T", "beneficios",
+OUTPUT_COLS = ["cenario_id", "cenario", "ano", "setor_climacred", "estagio_usado", "metodo", "beneficios",
                "pd_ref", "delta_pd_pp", "delta_z", "choque_aplicado", "pd_original", "pd_stress"]
 
 
@@ -295,7 +295,7 @@ def shocked_base(out: dict, scen_ids: list | None = None, include_base: bool = T
     pd0 = pd.to_numeric(inp["pd_12m"], errors="coerce").to_numpy(float)
     common = {"setor_climacred": c["sec"].map(lambda s: SECTOR_NAME.get(s, "") if isinstance(s, str) else "").to_numpy(),
               "estagio_usado": c["estagio"].to_numpy(), "metodo": "Δz" if p.mode == "dz" else "soma direta",
-              "horizonte_T": float(p.horizon), "beneficios": "sim" if p.benefits else "não"}
+              "beneficios": "sim" if p.benefits else "não"}
     frames = []
     if include_base:
         frames.append(inp.assign(cenario_id="BASE", cenario="Base (sem choque)", ano="", **common, pd_ref=np.nan,

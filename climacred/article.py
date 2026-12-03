@@ -289,16 +289,18 @@ def _appendix_dz(A, st, out, p, R, L, refs_cb):
         ref0, d0, setor = 0.41, 5.0, "ilustrativo"
     yr = YEARS[W["yi"]]
     ex_pds = [0.0005, 0.004, 0.012, 0.05, 0.13]
-    T = p.horizon if p.horizon > 1 else 1.0
-    a_ = (lambda q: q) if T <= 1 else (lambda q: 1 - (1 - q) ** (1 / T))
+    T = 1.0
+    a_ = lambda q: q  # noqa: E731
     r_ = min(max(ref0, p.pd_floor), 0.9)
     z1 = float(norm.ppf(min(max(a_(min(max(r_ + d0 / 100, 1e-6), 0.9999)), 1e-6), 0.9999)) - norm.ppf(a_(r_)))
 
     A(PageBreak())
     A(Paragraph(f"Apêndice {L} – Justificativa do deslocamento Δz", st["h1"]))
     A(Paragraph(
-        "O CLIMACRED informa a ΔPD de uma firma representativa por setor e país, medida sobre a PD de referência (baseline_pd), da "
-        "ordem de 35% a 45%. A carteira tem PDs de doze meses, em geral muito menores. O deslocamento da variável latente converte a "
+        "O CLIMACRED informa a ΔPD de uma firma representativa por setor e país, medida sobre a PD de referência (baseline_pd). "
+        "As duas PDs têm horizonte de um ano, mas bases diferentes. A baseline é inferida da taxa de juros de mercado do país, com "
+        "recuperação fixada parametricamente, e no Brasil fica da ordem de 35% a 45%; a carteira tem PDs de doze meses estimadas "
+        "a partir de inadimplência observada, em geral muito menores. O deslocamento da variável latente converte a "
         "ΔPD numa distância ao limiar de default, Δz, e aplica essa distância ao contrato, PD<sub>s</sub> = Φ(Φ⁻¹(PD) + Δz). Na PD de "
         "referência o contrato recebe exatamente a ΔPD publicada; fora dela, o acréscimo absoluto se ajusta ao nível de risco.",
         st["body0"]))
@@ -322,41 +324,6 @@ def _appendix_dz(A, st, out, p, R, L, refs_cb):
         "com apenas parte da receita no setor afetado.", st["body"]))
 
 
-def _appendix_horizon(A, st, out, p, R, L):
-    """Apêndice do horizonte T (só quando o ajuste ao horizonte foi escolhido)."""
-    from scipy.stats import norm
-
-    from .engine import stress_pd
-
-    W = max(R, key=lambda r: r["ev"]["dpe"])
-    per = W["per"]
-    k = per["delta_pd_pp"].abs().idxmax() if per["delta_pd_pp"].notna().any() else None
-    if k is not None:
-        x = per.loc[k]
-        ref0, d0, setor = float(x.pd_ref), float(x.delta_pd_pp), SECTOR_NAME.get(x.setor, str(x.setor))
-    else:
-        ref0, d0, setor = 0.41, 5.0, "ilustrativo"
-    T = p.horizon
-    an = lambda q: 1 - (1 - q) ** (1 / T)  # noqa: E731
-    A(Spacer(1, 14))
-    A(Paragraph(f"Apêndice {L} – Horizonte da PD de referência (T = {f2(T)} anos)", st["h1"]))
-    A(Paragraph(
-        "A baseline_pd do CLIMACRED, da ordem de 35% a 45%, é implausível como PD de um ano para uma firma típica e se interpreta melhor "
-        "como PD acumulada num horizonte de vários anos, associado ao prazo da dívida no modelo estrutural. O arquivo do NGFS não "
-        f"informa esse horizonte, e este relatório adota T = {f2(T)} anos como premissa. As duas PDs da firma representativa são "
-        "convertidas para um ano por intensidade de default constante, π<sub>T</sub>(p) = 1 − (1 − p)<super>1/T</super>, e o Δz é "
-        "medido entre as PDs anualizadas.", st["body0"]))
-    a0, a1 = an(ref0), an(min(ref0 + d0 / 100, 0.9999))
-    dz = float(norm.ppf(a1) - norm.ppf(a0))
-    rows = [[pc(q), pc(float(stress_pd([q], [d0], [ref0], "dz", p.pd_floor, T)[0]))] for q in [0.0005, 0.004, 0.012, 0.05, 0.13]]
-    A(KeepTogether([_caption(st, f"<b>Tabela {L}.1.</b> Anualização no setor {setor}: π<sub>T</sub>({pc(ref0)}) = {pc(a0)}, "
-                                 f"π<sub>T</sub>({pc(ref0 + d0 / 100)}) = {pc(a1)} e Δz = {f3(dz)}; PD estressada resultante."),
-                    _table(rows, ["PD base", f"PD estressada (T = {f2(T)})"], [4.0, 4.0], st)]))
-    A(Paragraph(
-        "A anualização comprime a escala, sobretudo perto de 100%, o que atenua o choque nos setores em que a PD do cenário satura. "
-        "A premissa sobre T deve ser documentada a partir da especificação do CLIMACRED.", st["body"]))
-
-
 def build_article(out: dict, data: dict, cart_src: str, author: str = "", institution: str = "") -> bytes:
     _fonts()
     st = _styles()
@@ -367,7 +334,7 @@ def build_article(out: dict, data: dict, cart_src: str, author: str = "", instit
     BOTH = ASR and CRP
     BEN = has_benefits(out)
     DZ = p.mode == "dz"
-    HZ = DZ and p.horizon > 1
+    HZ = False  # a PD do CLIMACRED é de um ano (documentação técnica do NGFS): sem ajuste de horizonte
     NDEF = int(B.get("n_def") or 0)
     PM = "asrf" if ASR else "crp"  # modelo das tabelas principais
     crp = out.get("crp") if CRP else None
@@ -389,7 +356,6 @@ def build_article(out: dict, data: dict, cart_src: str, author: str = "", instit
     aval = ("ano de maior impacto de cada cenário" + (" (maior soma de Δ PE e Δ K·EAD)" if ASR else " (maior Δ PE)")
             if p.year == "pico" else f"ano fixo de {p.year}")
     metodo = (f"deslocamento da variável latente (Δz), tendo como referência {REF_TXT.get(ref_used, 'uma PD de referência')}"
-              + (f", com as PDs anualizadas no horizonte T = {f2(p.horizon)} anos" if HZ else "")
               if DZ else "soma direta da ΔPD, em pontos percentuais, à PD de cada contrato")
     base_bra = data.get("base", pd.DataFrame())
     base_bra = base_bra[(base_bra.pais == p.fallback_country)] if len(base_bra) else base_bra
@@ -522,6 +488,15 @@ def build_article(out: dict, data: dict, cart_src: str, author: str = "", instit
     A(Paragraph(
         "para o setor <i>k</i>, o país <i>j</i>, o cenário <i>c</i> e o ano <i>t</i>, em pontos percentuais. Na base do IIASA, as "
         "variáveis correspondentes são <i>pd_adjustment</i> e <i>baseline_pd</i>." + bl_txt, st["body0"]))
+    A(Paragraph(
+        "O horizonte dessa PD é de um ano. Segundo a documentação técnica do NGFS, a ΔPD associada a um ano Y refere-se a um título "
+        "de cupom zero emitido em 1º de janeiro de Y, e na base pública os títulos têm prazo de um ano, com ano de avaliação entre "
+        "2025 e 2030. Como o modelo avalia o default no vencimento, a PD do CLIMACRED tem o mesmo horizonte das PDs de doze meses "
+        "da carteira, e nenhum ajuste de prazo é necessário. O nível elevado da PD baseline decorre da calibragem. Ela é inferida "
+        "da taxa de juros de mercado do país no GEM-E3, pela avaliação justa do título de cupom zero com taxa de recuperação fixada "
+        "parametricamente, e por isso é a mesma em todos os setores de um país. É, portanto, uma PD implícita nos juros, que "
+        "incorpora o nível da taxa de juros doméstica e não corresponde à frequência de inadimplência observada de uma firma típica.",
+        st["body"]))
 
     H2(2, "Os cenários de curto prazo do NGFS")
     A(Paragraph(
@@ -595,24 +570,18 @@ def build_article(out: dict, data: dict, cart_src: str, author: str = "", instit
         A(EQ("dz"))
         A(Paragraph(
             "Quando a PD do contrato é igual à PD de referência, o contrato recebe exatamente a ΔPD publicada; para as demais, o "
-            "deslocamento preserva a ordenação de risco e gera multiplicadores maiores para PDs baixas"
-            + " (justificativa no Apêndice A).", st["body0"]))
-        if HZ:
-            A(Paragraph(
-                "A <i>baseline_pd</i> do CLIMACRED não é uma PD de doze meses. Para trazer o choque ao horizonte anual, supõe-se carteira "
-                f"homogênea com intensidade de default constante no horizonte T = {f2(p.horizon)} anos, de modo que a PD acumulada em T "
-                "anos corresponde a uma PD anual π<sub>T</sub>(p). O deslocamento é medido entre as PDs anualizadas,", st["body0"]))
-            A(EQ("dz_h"))
-            A(Paragraph("Como π<sub>T</sub> comprime a escala, o choque resultante é mais brando. A premissa sobre T é discutida no "
-                        "Apêndice B.", st["body"]))
+            "deslocamento preserva a ordenação de risco e gera multiplicadores maiores para PDs baixas. Os horizontes coincidem "
+            "(um ano); o que difere é a base da PD, implícita nos juros no CLIMACRED e de frequência de inadimplência na carteira, "
+            "e o Δz transfere o choque entre essas duas escalas (justificativa no Apêndice A).", st["body0"]))
     else:
         A(Paragraph(
             "A ΔPD do CLIMACRED refere-se à firma representativa do setor e é somada, em pontos percentuais, à PD de cada contrato "
             "<i>i</i>, como na aplicação de Barón et al. (2026),", st["body0"]))
         A(EQ("add"))
         A(Paragraph(
-            "com a PD estressada limitada ao intervalo entre o piso de PD e um. A premissa assumida é que a escala da ΔPD da firma "
-            "representativa é diretamente aplicável às PDs de doze meses da carteira.", st["body0"]))
+            "com a PD estressada limitada ao intervalo entre o piso de PD e um. Os horizontes coincidem, pois a PD do CLIMACRED também "
+            "é de um ano. A premissa assumida é que o acréscimo absoluto calculado sobre a PD baseline do modelo, implícita nos juros, "
+            "é diretamente aplicável às PDs da carteira.", st["body0"]))
     A(Paragraph(
         "Alguns setores têm ΔPD negativa no cenário, como renováveis e parte da indústria numa transição ordenada. "
         + ("A redução de PD correspondente é tratada como benefício, mantida no cálculo e reportada separadamente do acréscimo."
@@ -831,15 +800,15 @@ def build_article(out: dict, data: dict, cart_src: str, author: str = "", instit
     A(Paragraph("6. Discussão e limitações", st["h1"]))
     if DZ:
         A(Paragraph(
-            "O ponto metodológico central é a escala. A ΔPD do CLIMACRED é medida sobre a PD baseline do próprio modelo, cujo nível "
-            "é muito superior ao de uma PD de doze meses de carteira corporativa. A conversão em Δz mede o choque na escala do modelo "
-            "e o transfere à escala da carteira, preservando a ordenação de risco"
-            + (", e a anualização no horizonte T alinha as duas escalas no tempo" if HZ else "")
-            + ". A escolha é incorporada como premissa, e sua justificativa está nos apêndices.", st["body"]))
+            "O ponto metodológico central é a escala. O horizonte da PD do CLIMACRED e o da carteira coincidem, de um ano, mas a "
+            "PD baseline do modelo é implícita na taxa de juros do país e fica muito acima de uma PD de doze meses de carteira "
+            "corporativa. A conversão em Δz mede o choque na escala do modelo e o transfere à escala da carteira, preservando a "
+            "ordenação de risco. A escolha é incorporada como premissa, e sua justificativa está no Apêndice A.", st["body"]))
     else:
         A(Paragraph(
-            "O ponto metodológico central é a escala. A ΔPD do CLIMACRED é medida sobre a PD baseline do próprio modelo, cujo nível "
-            "é muito superior ao de uma PD de doze meses de carteira corporativa. A soma direta incorpora como premissa que o "
+            "O ponto metodológico central é a escala. O horizonte da PD do CLIMACRED e o da carteira coincidem, de um ano, mas a "
+            "PD baseline do modelo é implícita na taxa de juros do país e fica muito acima de uma PD de doze meses de carteira "
+            "corporativa. A soma direta incorpora como premissa que o "
             "acréscimo absoluto da firma representativa se aplica igualmente a todos os contratos do setor, o que tende a tornar o "
             "choque mais severo para os bons ratings.", st["body"]))
     A(Paragraph(
@@ -880,8 +849,6 @@ def build_article(out: dict, data: dict, cart_src: str, author: str = "", instit
     letters = iter("ABCDEFG")
     if DZ:
         _appendix_dz(A, st, out, p, R, next(letters), lambda m: m in models(out))
-    if HZ:
-        _appendix_horizon(A, st, out, p, R, next(letters))
     LM = next(letters)
 
     from scipy.stats import norm

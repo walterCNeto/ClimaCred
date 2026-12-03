@@ -57,7 +57,7 @@ tests/test_engine.py       testes do motor e dos leitores
 ## Metodologia (resumo)
 
 - **Soma direta:** PD_s = PD + ΔPD.
-- **Deslocamento Δz:** Δz = Φ⁻¹(PD_ref + ΔPD) − Φ⁻¹(PD_ref); PD_s = Φ(Φ⁻¹(PD) + Δz). Preserva a ordenação de risco e coincide com a soma direta quando PD = PD_ref. PD_ref padrão: `baseline_pd` do CLIMACRED.
+- **Deslocamento Δz:** Δz = Φ⁻¹(PD_ref + ΔPD) − Φ⁻¹(PD_ref); PD_s = Φ(Φ⁻¹(PD) + Δz). Preserva a ordenação de risco e coincide com a soma direta quando PD = PD_ref. PD_ref padrão: `baseline_pd` do CLIMACRED. A PD do CLIMACRED é de um ano (título de cupom zero com prazo de um ano, documentação técnica do NGFS), o mesmo horizonte das PDs da carteira; o nível elevado da `baseline_pd` vem de ser implícita nos juros do país, não do prazo.
 - **Perda esperada** = PD × LGD × EAD. **Capital** pela fórmula ASRF (CRE31, 99,9%, ajuste de prazo). Balanço estático.
 
 Detalhes, limites e referências em `docs/metodologia.md`.

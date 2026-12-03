@@ -49,8 +49,11 @@ def test_example_run_illustrative():
     assert out2["results"][0]["ref_used"] == "cart"
 
 
-def test_climacred_format_with_baseline(tmp_path):
-    f = tmp_path / "CLIMACRED_teste.csv"
+def test_climacred_format_with_baseline():
+    import tempfile
+    from pathlib import Path
+    _td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # sem tmp_path: evita a limpeza da .pytest_tmp no Windows
+    f = Path(_td.name) / "CLIMACRED_teste.csv"
     f.write_text("Model,Scenario,Region,Variable,Unit,2022,2023,2024,2025,2026,2027,2028,2029,2030\n"
                  "CLIMACRED,DAPS_SAM,Brazil - BRA,pd_adjustment|Agriculture,abs. change,0,0,0,0,26.641,6.66,1.665,0.416,0.104\n"
                  "CLIMACRED,DAPS_SAM,Brazil - BRA,baseline_pd|Agriculture,value/level,32.7,40.2,45.373,43.379,41.44,39.701,38.178,36.635,35.191\n",
